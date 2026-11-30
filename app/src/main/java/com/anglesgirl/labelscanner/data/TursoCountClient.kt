@@ -38,10 +38,17 @@ object TursoCountClient {
         return execute(baseUrl, token, sql, emptyList())
     }
 
-    /** 清点行 upsert（按托盘+物料+日期主键覆盖）。成功返回 null，失败返回错误信息。 */
+    /**
+     * 清点行 upsert（按托盘+物料+日期主键覆盖）。成功返回 null，失败返回错误信息。
+     * 用 ON CONFLICT DO UPDATE 而不用 INSERT OR REPLACE：REPLACE 会整行删掉重建，
+     * 把网页录入的型号（model 列，App 本地没有）清掉；DO UPDATE 只改数量与时间，
+     * 其他列原样保留。
+     */
     fun upsertCount(baseUrl: String, token: String, row: CountRow): String? {
-        val sql = "INSERT OR REPLACE INTO count_records " +
-            "(tray_code, material_code, label_date, quantity, created_at) VALUES (?, ?, ?, ?, ?)"
+        val sql = "INSERT INTO count_records " +
+            "(tray_code, material_code, label_date, quantity, created_at) VALUES (?, ?, ?, ?, ?) " +
+            "ON CONFLICT(tray_code, material_code, label_date) DO UPDATE SET " +
+            "quantity = excluded.quantity, created_at = excluded.created_at"
         return execute(
             baseUrl, token, sql,
             listOf(

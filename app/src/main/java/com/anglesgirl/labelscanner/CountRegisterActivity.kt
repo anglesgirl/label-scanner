@@ -14,6 +14,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import com.anglesgirl.labelscanner.data.Barcode69Lookup
 import com.anglesgirl.labelscanner.data.CountStore
 import com.anglesgirl.labelscanner.data.DbExecutor
 import com.anglesgirl.labelscanner.model.LabelParser
@@ -78,23 +79,56 @@ class CountRegisterActivity : AppCompatActivity() {
     }
 
     /**
-     * 扫标签启动器：整箱扫码模式，一次填物料编码 + 标签日期。
-     * 数量永远手动输入 —— 返回的 QTY 与序列号一律忽略，绝不写入数量框。
+     * 扫标签：走 App 已有的普通扫码（不用整箱模式），把扫到的码按特征分类，
+     * 取出物料编码 + 标签日期填进框。数量永远手动输入。
+     * 整箱模式要等 SN 够 QTY 才回，普通物料标签没有 SN/QTY，永远扫不完，
+     * 所以清点这里不用它。
+     * 扫完自动把焦点移到数量框，接着输数就行。
      */
-    private val boxScanLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+    private val labelScanLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == RESULT_OK) {
             val data = result.data
-            val material = data?.getStringExtra(LiveScanActivity.EXTRA_BOX_MATERIAL).orEmpty()
-            val date = data?.getStringExtra(LiveScanActivity.EXTRA_BOX_DATE).orEmpty()
-            if (material.isNotBlank()) etMaterial.setText(LabelParser.normalizeMaterial(material))
-            // 19000101 是无日期的默认值，不往框里写，留空由保存时默认。
-            if (date.isNotBlank() && date != CountStore.DATE_UNKNOWN) etDate.setText(date)
-            tvStatus.text = when {
-                material.isBlank() && date.isBlank() -> "未识别到物料编码与日期，请手动填写"
-                material.isBlank() -> "只识别到日期，物料编码请手动填写"
-                date.isBlank() || date == CountStore.DATE_UNKNOWN -> "已填物料编码，未识别到日期，可手动填写"
-                else -> "已填物料编码与标签日期，核对后输数量"
+            val codes = data?.getStringArrayListExtra(LiveScanActivity.EXTRA_RESULT_CODES)
+                ?: data?.getStringExtra(LiveScanActivity.EXTRA_RESULT_CODE)?.let { arrayListOf(it) }
+                ?: arrayListOf()
+            applyLabelCodes(codes)
+        }
+    }
+
+    /** 把扫到的码分类成物料 + 日期：集成码先拆开再分类，物料/日期可能藏在里面。 */
+    private fun applyLabelCodes(codes: List<String>) {
+        val parts = codes.flatMap { code ->
+            if (IntegratedCode.isPayload(code)) IntegratedCode.serialNumbers(code) else listOf(code)
+        }
+        var material: String? = null
+        var date: String? = null
+        var ean69: String? = null
+        for (part in parts) {
+            val (type, value) = LabelParser.classify(part) ?: continue
+            when {
+                type == "date" && date == null -> date = LabelParser.normalizeDate(value)
+                type.startsWith("material") && material == null -> material = LabelParser.normalizeMaterial(value)
+                type == "ean" && ean69 == null -> ean69 = value
             }
+        }
+        // 69 商品码 → 查本地对照表换物料编码；没建过对照的，物料留空手填。
+        if (material == null && ean69 != null) {
+            material = Barcode69Lookup(this).lookup(ean69)
+            if (material == null) {
+                tvStatus.text = "69 码 $ean69 未建物料对照，物料请手动填写（先在入库页扫一次可建对照）"
+            }
+        }
+        if (material != null) etMaterial.setText(material)
+        if (date != null && date != CountStore.DATE_UNKNOWN) etDate.setText(date)
+        tvStatus.text = when {
+            material != null && date != null -> "已填物料编码与标签日期，核对后输数量"
+            material != null -> "已填物料编码，未识别到日期，可手动填写"
+            date != null -> "只识别到日期，物料编码请手动填写"
+            ean69 != null && material == null -> tvStatus.text.toString()
+            else -> "未识别到物料编码与日期，请手动填写"
+        }
+        if (material != null || date != null) {
+            etQuantity.requestFocus()
         }
     }
 
@@ -127,10 +161,9 @@ class CountRegisterActivity : AppCompatActivity() {
         })
 
         findViewById<Button>(R.id.btnCountScanLabel).setOnClickListener {
-            boxScanLauncher.launch(
+            labelScanLauncher.launch(
                 Intent(this, LiveScanActivity::class.java)
-                    .putExtra(LiveScanActivity.EXTRA_TITLE, "扫标签")
-                    .putExtra(LiveScanActivity.EXTRA_BOX_SCAN, true),
+                    .putExtra(LiveScanActivity.EXTRA_TITLE, "扫标签"),
             )
         }
         findViewById<Button>(R.id.btnCountScanTray).setOnClickListener {

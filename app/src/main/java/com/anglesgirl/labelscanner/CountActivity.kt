@@ -18,6 +18,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import com.anglesgirl.labelscanner.data.CountStore
 import com.anglesgirl.labelscanner.data.DbExecutor
+import com.anglesgirl.labelscanner.export.Exporter
 
 /**
  * 📋 非 WMS 清点：按（托盘号，物料编码，标签日期）记数，只记数不动结存。
@@ -60,6 +61,7 @@ class CountActivity : AppCompatActivity() {
             startActivity(Intent(this, CountRegisterActivity::class.java))
         }
         findViewById<Button>(R.id.btnCountSync).setOnClickListener { syncNow() }
+        findViewById<Button>(R.id.btnCountExport).setOnClickListener { exportCounts() }
 
         // 长按删除：二次确认，删本地行并记墓碑（同步时删远程行）。
         listCount.setOnItemLongClickListener { _, _, position, _ ->
@@ -109,6 +111,39 @@ class CountActivity : AppCompatActivity() {
             }.onFailure {
                 syncMessage = "同步失败：${it.message}（仅本地数据）"
                 render()
+            }
+        }
+    }
+
+    /** 导出清点表：全部清点行（不跟搜索框过滤走，导的是整体数量清点），单表 xlsx。 */
+    private fun exportCounts() {
+        syncMessage = "正在导出清点表…"
+        render()
+        DbExecutor.run({ CountStore.listCounts(this@CountActivity, "") }) { result ->
+            result.onSuccess { rows ->
+                syncMessage = null
+                render()
+                if (rows.isEmpty()) {
+                    Toast.makeText(this@CountActivity, "暂无清点记录", Toast.LENGTH_SHORT).show()
+                    return@onSuccess
+                }
+                val uri = Exporter.exportCounts(this@CountActivity, rows)
+                if (uri == null) {
+                    Toast.makeText(this@CountActivity, "导出失败", Toast.LENGTH_SHORT).show()
+                    return@onSuccess
+                }
+                val total = rows.sumOf { it.quantity }
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_SUBJECT, "数量清点（${rows.size} 条，合计 $total 个）")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(Intent.createChooser(intent, "导出清点表（Excel）"))
+            }.onFailure {
+                syncMessage = null
+                render()
+                Toast.makeText(this@CountActivity, "导出失败：${it.message}", Toast.LENGTH_SHORT).show()
             }
         }
     }

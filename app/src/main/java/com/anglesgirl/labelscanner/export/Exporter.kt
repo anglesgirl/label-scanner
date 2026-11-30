@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import android.util.Xml
+import com.anglesgirl.labelscanner.data.CountStore
 import com.anglesgirl.labelscanner.model.LabelResult
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlSerializer
@@ -61,6 +62,44 @@ object Exporter {
         } else {
             exportViaLegacyDir(context, records, fileName, ::buildCsvRow)
         }
+    }
+
+    /** 清点导出：单表 xlsx（托盘号/物料编码/标签日期/数量 + 底部合计行）。 */
+    fun exportCounts(context: Context, rows: List<CountStore.CountRow>): Uri? {
+        val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmm", java.util.Locale.getDefault())
+            .format(java.util.Date())
+        val fileName = "清点_$stamp.xlsx"
+        return if (Build.VERSION.SDK_INT >= 29) {
+            exportXlsxViaMediaStore(context, fileName) { writeCountWorkbook(it, rows) }
+        } else {
+            exportXlsxViaLegacyDir(context, fileName) { writeCountWorkbook(it, rows) }
+        }
+    }
+
+    private fun writeCountWorkbook(output: java.io.OutputStream, rows: List<CountStore.CountRow>) {
+        writeWorkbookZip(output, listOf(BuiltSheet("清点", buildCountSheetXml(rows))))
+    }
+
+    private fun buildCountSheetXml(rows: List<CountStore.CountRow>): String = buildString {
+        append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
+        append("<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">")
+        append("<cols>")
+        for (column in 1..4) append("<col min=\"$column\" max=\"$column\" width=\"20\" customWidth=\"1\"/>")
+        append("</cols><sheetData>")
+        appendXmlRow(1, arrayOf("托盘号", "物料编码", "标签日期", "数量"))
+        rows.forEachIndexed { index, row ->
+            val date = if (row.labelDate == CountStore.DATE_UNKNOWN) "无日期" else formatCountDate(row.labelDate)
+            appendXmlRow(index + 2, arrayOf(row.trayCode, row.materialCode, date, row.quantity.toString()))
+        }
+        appendXmlRow(rows.size + 2, arrayOf("合计", "", "", rows.sumOf { it.quantity }.toString()))
+        append("</sheetData></worksheet>")
+    }
+
+    private fun formatCountDate(yyyymmdd: String): String {
+        if (yyyymmdd.length == 8 && yyyymmdd.all { it.isDigit() }) {
+            return "${yyyymmdd.substring(0, 4)}-${yyyymmdd.substring(4, 6)}-${yyyymmdd.substring(6, 8)}"
+        }
+        return yyyymmdd
     }
 
     /** WMS 导出：库存导入模板 DATA01~DATA14，始终生成真实 .xlsx（单表）。

@@ -260,10 +260,36 @@ object CountStore {
         // 拉：远程清点行 —— 只写本地没有或不脏的行；脏行已在上面推过
         // （推成功才清脏），推失败会提前返回，所以走到这里的脏行不存在；
         // 墓碑里的行是已删的，跳过不拉，防复活。
+        // 网页删过的行：本地未改过、远程已无 → 本地也删掉，否则网页删了、
+        // App 里还留着，下次改数量还会推回来。只有拉取未截断（<1000 条）
+        // 时才做，远程列表装不下时跳过，防误删。
         val (remoteRows, err) = TursoCountClient.listCounts(url, token)
         if (err != null) return err
         db.beginTransaction()
         try {
+            if (remoteRows.size < 1000) {
+                val remoteKeys = remoteRows.map {
+                    Triple(it.trayCode, it.materialCode, it.labelDate)
+                }.toSet()
+                val localKeys = mutableListOf<Triple<String, String, String>>()
+                db.rawQuery(
+                    "SELECT tray_code, material_code, label_date FROM count_records WHERE dirty = 0",
+                    null,
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        localKeys += Triple(c.getString(0), c.getString(1), c.getString(2))
+                    }
+                }
+                for ((tray, material, date) in localKeys) {
+                    if (Triple(tray, material, date) !in remoteKeys) {
+                        db.delete(
+                            "count_records",
+                            "tray_code = ? AND material_code = ? AND label_date = ?",
+                            arrayOf(tray, material, date),
+                        )
+                    }
+                }
+            }
             for (row in remoteRows) {
                 var dirty = false
                 var exists = false

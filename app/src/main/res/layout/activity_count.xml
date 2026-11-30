@@ -113,6 +113,19 @@
             android:textSize="14sp"
             android:insetTop="0dp"
             android:insetBottom="0dp" />
+
+        <Button
+            android:id="@+id/btnCountExport"
+            android:layout_width="0dp"
+            android:layout_height="52dp"
+            android:layout_weight="1"
+            android:layout_marginStart="8dp"
+            android:backgroundTint="@color/ls_btn_scan"
+            android:text="导出表格"
+            android:textColor="#FFFFFF"
+            android:textSize="14sp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp" />
     </LinearLayout>
 
 </LinearLayout>
