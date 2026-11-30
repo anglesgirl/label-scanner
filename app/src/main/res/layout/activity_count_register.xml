@@ -1,0 +1,224 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/ls_bg">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="16dp">
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="清点登记"
+            android:textSize="18sp"
+            android:textStyle="bold"
+            android:textColor="@color/ls_text"
+            android:paddingBottom="8dp" />
+
+        <Button
+            android:id="@+id/btnCountScanLabel"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:layout_marginTop="8dp"
+            android:backgroundTint="@color/ls_btn_scan"
+            android:text="📷 扫标签填物料 + 日期"
+            android:textColor="#FFFFFF"
+            android:textSize="15sp"
+            android:textStyle="bold"
+            android:insetTop="0dp"
+            android:insetBottom="0dp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="托盘号（固定后可连续加行，换托盘时改这里）"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:textColor="@color/ls_text_dim" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
+
+            <EditText
+                android:id="@+id/etCountTray"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:hint="扫描或输入托盘号"
+                android:textSize="15sp"
+                android:textColor="@color/ls_text"
+                android:textColorHint="@color/ls_hint" />
+
+            <Button
+                android:id="@+id/btnCountScanTray"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:layout_marginStart="8dp"
+                android:backgroundTint="@color/ls_btn_scan"
+                android:text="🔍 扫"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp"
+                android:minWidth="64dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp" />
+        </LinearLayout>
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="物料编码"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:textColor="@color/ls_text_dim" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
+
+            <EditText
+                android:id="@+id/etCountMaterial"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:hint="扫描、识码或输入物料编码"
+                android:textSize="15sp"
+                android:textColor="@color/ls_text"
+                android:textColorHint="@color/ls_hint" />
+
+            <Button
+                android:id="@+id/btnCountScanMaterial"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:layout_marginStart="8dp"
+                android:backgroundTint="@color/ls_btn_scan"
+                android:text="🔍 扫"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp"
+                android:minWidth="64dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp" />
+
+            <Button
+                android:id="@+id/btnCountOcrMaterial"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:layout_marginStart="8dp"
+                android:backgroundTint="@color/ls_primary"
+                android:text="🔍 识码"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp"
+                android:minWidth="64dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp" />
+        </LinearLayout>
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="标签日期"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:textColor="@color/ls_text_dim" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
+
+            <EditText
+                android:id="@+id/etCountDate"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:hint="如 2026-09-15，可空（记为无日期）"
+                android:textSize="15sp"
+                android:textColor="@color/ls_text"
+                android:textColorHint="@color/ls_hint" />
+
+            <Button
+                android:id="@+id/btnCountScanDate"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:layout_marginStart="8dp"
+                android:backgroundTint="@color/ls_btn_scan"
+                android:text="🔍 扫"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp"
+                android:minWidth="64dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp" />
+        </LinearLayout>
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="数量（手动输入）"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:textColor="@color/ls_text_dim" />
+
+        <EditText
+            android:id="@+id/etCountQuantity"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="填写清点数量"
+            android:inputType="number"
+            android:textSize="15sp"
+            android:textColor="@color/ls_text"
+            android:textColorHint="@color/ls_hint" />
+
+        <Button
+            android:id="@+id/btnCountAdd"
+            android:layout_width="match_parent"
+            android:layout_height="52dp"
+            android:layout_marginTop="16dp"
+            android:backgroundTint="@color/ls_ok"
+            android:text="加入清点"
+            android:textColor="#FFFFFF"
+            android:textSize="14sp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp" />
+
+        <TextView
+            android:id="@+id/tvCountRegStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text=""
+            android:textSize="13sp"
+            android:textColor="@color/ls_text_dim" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="该托盘已记"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:textColor="@color/ls_text_dim" />
+
+        <TextView
+            android:id="@+id/tvCountTrayRows"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="先填托盘号"
+            android:textSize="14sp"
+            android:textColor="@color/ls_text" />
+
+    </LinearLayout>
+</ScrollView>

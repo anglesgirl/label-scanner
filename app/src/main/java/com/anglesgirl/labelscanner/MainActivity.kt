@@ -213,6 +213,9 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnLedger).setOnClickListener {
             startActivity(Intent(this, LedgerActivity::class.java))
         }
+        findViewById<Button>(R.id.btnCount).setOnClickListener {
+            startActivity(Intent(this, CountActivity::class.java))
+        }
         findViewById<Button>(R.id.btnSettings).setOnClickListener {
             startActivity(Intent(this, SettingsActivity::class.java))
         }

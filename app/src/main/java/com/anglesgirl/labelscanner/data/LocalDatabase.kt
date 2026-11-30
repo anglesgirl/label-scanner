@@ -43,6 +43,7 @@ class LocalDatabase private constructor(context: Context) :
         )
         createAppMetadataTable(db)
         createLedgerTables(db)
+        createCountTables(db)
         createSlipTable(db)
         createSlipFilesTable(db)
     }
@@ -105,6 +106,36 @@ class LocalDatabase private constructor(context: Context) :
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_ledger_movements_material ON ledger_movements(material_code)")
     }
 
+    /**
+     * 非 WMS 清点本地表：行粒度（托盘号，物料编码，标签日期）→ 数量，三者合起来是主键。
+     * 与台账互不干扰：不碰 ledger_stock 结存、不产生 ledger_movements 流水。
+     * count_tombstones 是删除墓碑：删本地行时记一条，同步时删远程行，拉取时跳过墓碑里的行防复活。
+     */
+    private fun createCountTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS count_records (
+                tray_code TEXT NOT NULL,
+                material_code TEXT NOT NULL,
+                label_date TEXT NOT NULL,
+                quantity INTEGER NOT NULL,
+                created_at INTEGER NOT NULL DEFAULT 0,
+                dirty INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (tray_code, material_code, label_date)
+            )"""
+        )
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS count_tombstones (
+                tray_code TEXT NOT NULL,
+                material_code TEXT NOT NULL,
+                label_date TEXT NOT NULL,
+                deleted_at INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (tray_code, material_code, label_date)
+            )"""
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_count_material ON count_records(material_code)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_count_tray ON count_records(tray_code)")
+    }
+
     private fun createAppMetadataTable(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE IF NOT EXISTS app_metadata (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)")
     }
@@ -134,6 +165,7 @@ class LocalDatabase private constructor(context: Context) :
         if (db.isReadOnly) return
         // 自愈旧 v3 数据库：缺少哪张新增表/字段就补齐，已存在数据不受影响。
         createLedgerTables(db)
+        createCountTables(db)
         createAppMetadataTable(db)
         createSlipTable(db)
         createSlipFilesTable(db)

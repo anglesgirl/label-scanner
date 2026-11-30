@@ -96,6 +96,18 @@
             android:windowSoftInputMode="adjustResize" />
 
         <activity
+            android:name=".CountActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".CountRegisterActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
             android:name=".LedgerRegisterActivity"
             android:exported="false"
             android:screenOrientation="portrait"
