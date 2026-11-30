@@ -1,28 +1,48 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- 行根布局不要加 clickable/focusable：可聚焦的子 view 会吞掉触摸事件，
+     ListView 的 OnItemLongClickListener 就收不到长按，删除弹不出来。 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:orientation="vertical"
+    android:orientation="horizontal"
+    android:gravity="center_vertical"
     android:background="@color/ls_card"
-    android:clickable="true"
-    android:focusable="true"
-    android:foreground="?attr/selectableItemBackground"
     android:padding="12dp">
 
-    <TextView
-        android:id="@+id/tvCountMain"
-        android:layout_width="match_parent"
+    <LinearLayout
+        android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:textSize="15sp"
-        android:textStyle="bold"
-        android:textColor="@color/ls_text" />
+        android:layout_weight="1"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/tvCountMain"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:textSize="15sp"
+            android:textStyle="bold"
+            android:textColor="@color/ls_text" />
+
+        <TextView
+            android:id="@+id/tvCountSub"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:textSize="13sp"
+            android:textColor="@color/ls_text_dim" />
+    </LinearLayout>
 
     <TextView
-        android:id="@+id/tvCountSub"
-        android:layout_width="match_parent"
+        android:id="@+id/tvCountDelete"
+        android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginTop="2dp"
+        android:layout_marginStart="12dp"
+        android:paddingHorizontal="10dp"
+        android:paddingVertical="6dp"
+        android:clickable="true"
+        android:focusable="false"
+        android:text="删除"
         android:textSize="13sp"
-        android:textColor="@color/ls_text_dim" />
+        android:textColor="#D32F2F" />
 
 </LinearLayout>

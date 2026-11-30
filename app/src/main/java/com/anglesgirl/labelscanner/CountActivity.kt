@@ -66,12 +66,7 @@ class CountActivity : AppCompatActivity() {
         // 长按删除：二次确认，删本地行并记墓碑（同步时删远程行）。
         listCount.setOnItemLongClickListener { _, _, position, _ ->
             val row = allCounts.getOrNull(position) ?: return@setOnItemLongClickListener true
-            AlertDialog.Builder(this)
-                .setTitle("删除清点记录")
-                .setMessage("删除后不可恢复：\n${row.materialCode} · ${formatDate(row.labelDate)} · ×${row.quantity}\n托盘 ${row.trayCode}")
-                .setPositiveButton("删除") { _, _ -> deleteRow(row) }
-                .setNegativeButton("取消", null)
-                .show()
+            confirmDelete(row)
             true
         }
 
@@ -148,6 +143,16 @@ class CountActivity : AppCompatActivity() {
         }
     }
 
+    /** 删除确认（长按行与行内「删除」按钮共用）：二次确认，删本地行并记墓碑。 */
+    private fun confirmDelete(row: CountStore.CountRow) {
+        AlertDialog.Builder(this)
+            .setTitle("删除清点记录")
+            .setMessage("删除后不可恢复：\n${row.materialCode} · ${formatDate(row.labelDate)} · ×${row.quantity}\n托盘 ${row.trayCode}")
+            .setPositiveButton("删除") { _, _ -> deleteRow(row) }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
     private fun deleteRow(row: CountStore.CountRow) {
         DbExecutor.run({ CountStore.deleteCount(this@CountActivity, row) }) { result ->
             result.onSuccess {
@@ -179,6 +184,9 @@ class CountActivity : AppCompatActivity() {
                 val dirtyMark = if (row.dirty) " · 未同步" else ""
                 view.findViewById<TextView>(R.id.tvCountSub).text =
                     "托盘 ${row.trayCode} · 日期 ${formatDate(row.labelDate)} · ${formatTime(row.createdAt)}$dirtyMark"
+                view.findViewById<TextView>(R.id.tvCountDelete).setOnClickListener {
+                    confirmDelete(row)
+                }
                 return view
             }
         }
