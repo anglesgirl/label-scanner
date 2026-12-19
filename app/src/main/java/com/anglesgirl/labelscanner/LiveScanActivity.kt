@@ -174,8 +174,26 @@ class LiveScanActivity : AppCompatActivity() {
     /** 整箱直播模式：累计分类 SN/箱号，够 QTY 才自动回（见 BoxScanClassifier）。 */
     private var boxScanMode = false
     private var boxState = com.anglesgirl.labelscanner.model.BoxScanState()
-    /** 整箱直播已上报过的码（只在 zxing 线程访问）：新码才上报，跨帧累计去重。 */
+    /** 整箱直播已上报过的码（zxing 线程 + ML Kit 回调线程，访问须 synchronized）。 */
     private val boxReportedCodes = mutableSetOf<String>()
+    /**
+     * 整箱直播的 ML Kit 并行引擎（2026-12-19 用户：微信能扫出箱号、App 扫不出）。
+     * ML Kit 是 Google 模型、与微信同档的检测能力，zxing 对密集长码的定位
+     * 偶尔整列漏检；两引擎并集累计，谁解出算谁。只在整箱模式开（普通模式
+     * ML Kit 弱码误报的历史教训不变，见 analyzeBitmap 注释）。
+     */
+    private val boxMlkitScanner by lazy {
+        com.google.mlkit.vision.barcode.BarcodeScanning.getClient(
+            com.google.mlkit.vision.barcode.BarcodeScannerOptions.Builder()
+                .setBarcodeFormats(
+                    Barcode.FORMAT_CODE_128, Barcode.FORMAT_EAN_13, Barcode.FORMAT_UPC_A,
+                    Barcode.FORMAT_CODE_39, Barcode.FORMAT_ITF,
+                    Barcode.FORMAT_QR_CODE, Barcode.FORMAT_DATA_MATRIX, Barcode.FORMAT_PDF417,
+                )
+                .build()
+        )
+    }
+    private val boxMlkitBusy = java.util.concurrent.atomic.AtomicBoolean(false)
     /** 整箱直播 OCR 节流：每 2 秒最多跑一次（QTY/SAP/日期靠它，条码没有这些信息）。 */
     private var boxLastOcrAt = 0L
     private val boxOcrBusy = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -938,6 +956,9 @@ class LiveScanActivity : AppCompatActivity() {
             if (!bmp.isRecycled) bmp.recycle()
             return
         }
+        // 整箱直播：ML Kit 并行引擎与 zxing 同时跑（独立 busy，互不阻塞），
+        // 结果并入同一累计。放在 zxing busy 门之前，zxing 忙时 ML Kit 照跑。
+        if (boxScanMode) maybeRunBoxMlkit(bmp, rotationDegrees, cameraGeneration)
         // 帧调度：**每帧都尝试**（busy 时自然跳过当前帧）。原来集成码困难模式每 2 帧
         // 才跑一次、又是 3x 放大慢解码，用户体感"扫很久"；配合渐进解码（1x→2x→3x）
         // 常见情况毫秒级命中，等于把帧率翻倍又让单帧变快。
@@ -1039,7 +1060,9 @@ class LiveScanActivity : AppCompatActivity() {
                             // 到 5/10）。Code128 自带校验位，解出即可信；分类层按
                             // 物料前缀/聚类/CA 箱号规则收，跨帧去重累计。只上报
                             // 没报过的新码，避免每帧刷 UI。
-                            val fresh = typed.filter { boxReportedCodes.add(it.value) }
+                            val fresh = typed.filter {
+                                synchronized(boxReportedCodes) { boxReportedCodes.add(it.value) }
+                            }
                             if (fresh.isNotEmpty()) {
                                 runOnUiThread {
                                     if (generation == cameraGeneration && activityResumed) onCodesCollected(fresh)
@@ -1463,6 +1486,42 @@ class LiveScanActivity : AppCompatActivity() {
                 boxOcrBusy.set(false)
                 if (!ocrBmp.isRecycled) ocrBmp.recycle()
             }
+    }
+
+    /** 整箱直播 ML Kit 并行解码：复制帧异步跑，新码并入累计（与 zxing 并集）。 */
+    private fun maybeRunBoxMlkit(bmp: Bitmap, rotationDegrees: Int, generation: Int) {
+        if (!boxMlkitBusy.compareAndSet(false, true)) return
+        val copy = runCatching {
+            bmp.copy(bmp.config ?: Bitmap.Config.ARGB_8888, false)
+        }.getOrNull()
+        if (copy == null) {
+            boxMlkitBusy.set(false)
+            return
+        }
+        runCatching {
+            boxMlkitScanner.process(InputImage.fromBitmap(copy, rotationDegrees))
+        }.onSuccess { task ->
+            task.addOnSuccessListener { barcodes ->
+                if (generation != cameraGeneration || !activityResumed || paused.get()) {
+                    return@addOnSuccessListener
+                }
+                val fresh = barcodes.mapNotNull { it.rawValue?.trim()?.takeIf { v -> v.isNotEmpty() } }
+                    .distinct()
+                    .filter { synchronized(boxReportedCodes) { boxReportedCodes.add(it) } }
+                if (fresh.isNotEmpty()) {
+                    if (Diag.enabled) {
+                        Diag.event("scan_mlkit_box", mapOf("found" to fresh.size, "all" to fresh.joinToString(" | ").take(260)))
+                    }
+                    onCodesCollected(fresh.map { TypedCode(it, false, 0) })
+                }
+            }.addOnCompleteListener {
+                boxMlkitBusy.set(false)
+                if (!copy.isRecycled) copy.recycle()
+            }
+        }.onFailure {
+            boxMlkitBusy.set(false)
+            if (!copy.isRecycled) copy.recycle()
+        }
     }
 
     /** 连续扫模式：把已记录的集成码一次性带回（点右上「完成」触发）。 */
