@@ -76,6 +76,39 @@ class BoxScanClassifierDualTest {
     }
 
     @Test
+    fun tl410x_crossFrameAccumulate_caBoxAndTenSn() {
+        // 2026-12-19 TL-410X 真机：每帧只解出部分 SN，跨帧累计去重；
+        // CA 箱号后到也要归箱号、不进 SN，未满 QTY 不算完成。
+        val ocr = listOf("MODEL TL-410X", "QTY. 10 PCS", "SAP. 201051004101", "2022.07.27")
+        var s = BoxScanClassifier.accumulate(
+            BoxScanState(),
+            listOf(
+                "201051004101AA06T9", "201051004101AA06TF", "201051004101AA06TD",
+                "201051004101AA06TB", "201051004101AA06TG", "6936358021142",
+            ),
+            ocr,
+        )
+        assertEquals(5, s.serialNumbers.size)
+        assertEquals("", s.boxCode)
+        assertTrue(!s.isComplete)
+
+        s = BoxScanClassifier.accumulate(
+            s,
+            listOf(
+                "201051004101AA06T6", "201051004101AA06T8", "201051004101AA06T9",
+                "201051004101AA06TA", "201051004101AA06TC", "201051004101AA06TH",
+                "CA70127P01303342",
+            ),
+            emptyList(),
+        )
+        assertEquals(10, s.serialNumbers.size)
+        assertEquals("CA70127P01303342", s.boxCode)
+        assertEquals("201051004101", s.materialCode)
+        assertEquals("20220727", s.productionDate)
+        assertTrue(s.isComplete)
+    }
+
+    @Test
     fun extractQty_fromOcrText() {
         assertEquals(8, BoxScanClassifier.extractQty("MODEL CPJ3000\nQTY. 8 PCS\nSAP. 301603100201"))
         assertEquals(8, BoxScanClassifier.extractQty("QTY.\n8 PCS"))

@@ -218,12 +218,26 @@ object BoxScanClassifier {
         //  ③ 只有一个混合码、SN 批没确立、QTY=1：不像箱号的码就是 SN（单台），
         //     像箱号（CA/PA 长码）的码就是箱号本身，SN 还没扫到；
         //  其余情况（SN 批没确立）：箱号留空，等扫到再说，绝不猜。
+        // CA/PA 开头 ≥14 位长码就是箱号（TL-410X 的 CA70127P01303342 等，
+        // 与 LabelParser/BoxParser 同规则）：直接归箱号、不进 SN，也不等
+        // SN 批确立。先从 SN 集里摘掉，防聚类误收。
+        fun looksBoxCode(v: String) = v.length >= 14 &&
+            (v.startsWith("CA", ignoreCase = true) || v.startsWith("PA", ignoreCase = true))
+        sns = sns.filterNot { looksBoxCode(it) }
         var box = state.boxCode
         var boxFromSn = state.boxFromSn
         if (box.isEmpty()) {
             // 16 位纯数字码就是箱号（已从 SN 聚类中摘出），直接定，不走三档猜。
             if (box16 != null) {
                 box = box16
+            } else {
+                box = mixed.firstOrNull { looksBoxCode(it) } ?: ""
+            }
+        } else if (!looksBoxCode(box) && box16 == null) {
+            // 早先帧 SN 批外猜的箱号，后来真 CA/PA 箱号扫出来了就换掉，不锁死错值。
+            mixed.firstOrNull { looksBoxCode(it) }?.let {
+                box = it
+                boxFromSn = false
             }
         }
         if (box.isEmpty()) {

@@ -121,8 +121,12 @@ class SingleBoxInboundActivity : AppCompatActivity() {
         snList.addAll(sns)
         rebuildSnList()
         val qtyPart = if (qty > 0) "（目标 $qty）" else ""
-        tvBoxStatus.text = "✅ 整箱扫完：${sns.size} 个序列号$qtyPart" +
-            (if (boxCode.isNotBlank()) "，箱号 $boxCode" else "")
+        // 没扫满别说"扫完"（2026-12-19 真机 5/10 就手动回了）：明说还差几个。
+        val head = if (qty > 0 && sns.size < qty)
+            "⚠️ 整箱未扫满：${sns.size} 个序列号$qtyPart，还差 ${qty - sns.size} 个，可再扫整箱或逐个补扫"
+        else "✅ 整箱扫完：${sns.size} 个序列号$qtyPart"
+        tvBoxStatus.text = head +
+            (if (boxCode.isNotBlank()) "，箱号 $boxCode" else "，箱号未识别")
     }
 
     private fun onScannedCode(code: String) {

@@ -174,6 +174,8 @@ class LiveScanActivity : AppCompatActivity() {
     /** 整箱直播模式：累计分类 SN/箱号，够 QTY 才自动回（见 BoxScanClassifier）。 */
     private var boxScanMode = false
     private var boxState = com.anglesgirl.labelscanner.model.BoxScanState()
+    /** 整箱直播已上报过的码（只在 zxing 线程访问）：新码才上报，跨帧累计去重。 */
+    private val boxReportedCodes = mutableSetOf<String>()
     /** 整箱直播 OCR 节流：每 2 秒最多跑一次（QTY/SAP/日期靠它，条码没有这些信息）。 */
     private var boxLastOcrAt = 0L
     private val boxOcrBusy = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -978,6 +980,13 @@ class LiveScanActivity : AppCompatActivity() {
                     wantIntegrated -> ZxingDecoder.decodeUnionUntil(bmp) { codes ->
                         codes.any { IntegratedCode.isPayload(it) }
                     }.ifEmpty { ZxingDecoder.decodeTiled(bmp) }.map { it to null }
+                    // 整箱直播必须整帧 1x + 分块**并集**（2026-12-19 TL-410X 真机：
+                    // 1x 先解出 5 个 SN 后 ifEmpty 永不触发分块，剩下 5 个 SN 和
+                    // 箱号 CA 码永远没机会；箱号只在半幅 1x 解出、放大即丢，
+                    // decodeTiled 已含半幅 1x，并集不能丢）。分块慢靠 busy 自然抽帧，
+                    // SN 跨帧累计去重，不怕单帧不全。
+                    boxScanMode -> (ZxingDecoder.decode(bmp, 1f) + ZxingDecoder.decodeTiled(bmp))
+                        .distinct().map { it to null }
                     else -> ZxingDecoder.decode(bmp, 1f).ifEmpty { ZxingDecoder.decodeTiled(bmp) }.map { it to null }
                 }
                 if (generation != cameraGeneration) return@execute
@@ -1024,6 +1033,20 @@ class LiveScanActivity : AppCompatActivity() {
                         // 某个码、码集变来变去，就永远确认不了）。上报后 500ms
                         // 冷却期内不重复报同一组。码集完全变化则重新累计。
                         val cur = typed.map { it.value }.toSet()
+                        if (boxScanMode) {
+                            // 整箱直播不走 3/5 多帧确认：密集 SN 每帧解出的子集都
+                            // 不一样，偶发解出的码凑不齐 3 次就被过滤（真机只累计
+                            // 到 5/10）。Code128 自带校验位，解出即可信；分类层按
+                            // 物料前缀/聚类/CA 箱号规则收，跨帧去重累计。只上报
+                            // 没报过的新码，避免每帧刷 UI。
+                            val fresh = typed.filter { boxReportedCodes.add(it.value) }
+                            if (fresh.isNotEmpty()) {
+                                runOnUiThread {
+                                    if (generation == cameraGeneration && activityResumed) onCodesCollected(fresh)
+                                }
+                            }
+                            return@execute
+                        }
                         val now = android.os.SystemClock.elapsedRealtime()
                         val confirmed = confirmedCodes(cur)
                         if (confirmed.isNotEmpty() && now - lastReportAt >= reportCooldownMs) {
@@ -1355,9 +1378,13 @@ class LiveScanActivity : AppCompatActivity() {
     /** 整箱直播顶部提示：物料 · SN n/m · 箱号；没读到 QTY 时说明手动完成。 */
     private fun updateBoxHint() {
         val s = boxState
-        val snPart = if (s.targetKnown) "序列号 ${s.serialNumbers.size}/${s.qty}"
-            else "序列号 ${s.serialNumbers.size} 个（未读到 QTY，点完成结束）"
-        val boxPart = if (s.boxCode.isNotBlank()) " · 箱号 ${s.boxCode}" else ""
+        val snPart = when {
+            s.targetKnown && s.serialNumbers.size < s.qty ->
+                "序列号 ${s.serialNumbers.size}/${s.qty}，还差 ${s.qty - s.serialNumbers.size} 个，继续扫"
+            s.targetKnown -> "序列号 ${s.serialNumbers.size}/${s.qty} 已够"
+            else -> "序列号 ${s.serialNumbers.size} 个（未读到 QTY，点完成结束）"
+        }
+        val boxPart = if (s.boxCode.isNotBlank()) " · 箱号 ${s.boxCode}" else " · 箱号未扫到"
         val matPart = if (s.materialCode.isNotBlank()) "物料 ${s.materialCode} · " else ""
         tvScanHint.text = "$matPart$snPart$boxPart"
     }
