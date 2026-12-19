@@ -370,9 +370,21 @@ class LiveScanActivity : AppCompatActivity() {
                     .setResolutionSelector(resolutionSelector)
                     .build()
                     .also { it.setSurfaceProvider(previewView.surfaceProvider) }
+                // 分析帧单独提分辨率（2026-12-19 密集长码实测）：1080p 整帧条纹
+                // 像素不够，1440p + 分块裁剪才解得出；预览保持 1080p 不卡，
+                // 定格图与预览同为 16:9，框位按比例映射不受影响。
+                val analysisSelector = androidx.camera.core.resolutionselector.ResolutionSelector.Builder()
+                    .setResolutionStrategy(
+                        androidx.camera.core.resolutionselector.ResolutionStrategy(
+                            android.util.Size(2560, 1440),
+                            androidx.camera.core.resolutionselector.ResolutionStrategy
+                                .FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
+                        )
+                    )
+                    .build()
                 val analysis = ImageAnalysis.Builder()
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                    .setResolutionSelector(resolutionSelector)
+                    .setResolutionSelector(analysisSelector)
                     .build()
                 analysis.setAnalyzer(ContextCompat.getMainExecutor(this)) { imageProxy ->
                     analyzeFrame(imageProxy)
@@ -951,7 +963,7 @@ class LiveScanActivity : AppCompatActivity() {
                     wantIntegrated -> ZxingDecoder.decodeUnionUntil(bmp) { codes ->
                         codes.any { IntegratedCode.isPayload(it) }
                     }.map { it to null }
-                    else -> ZxingDecoder.decode(bmp, 1f).map { it to null }
+                    else -> ZxingDecoder.decode(bmp, 1f).ifEmpty { ZxingDecoder.decodeTiled(bmp) }.map { it to null }
                 }
                 if (generation != cameraGeneration) return@execute
                 if (found.isNotEmpty()) {

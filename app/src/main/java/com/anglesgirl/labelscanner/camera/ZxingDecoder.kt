@@ -356,4 +356,27 @@ object ZxingDecoder {
         }
         return emptyList()
     }
+
+    /**
+     * 分块裁剪解码（2026-12-19 TL-410X 整箱标签实测）：右侧一列密集长 Code128，
+     * 条纹细、静区被印字侵占、塑料膜反光，整帧 1x/增强都解不出；离线验证
+     * 裁右半放大 2x 能解出序列号。整帧失败时按左右/上下/中心分块（带重叠）
+     * 逐块 2x 解码取并集，相当于数字变焦对准局部。
+     */
+    fun decodeTiled(original: Bitmap): List<String> {
+        if (original.width < 40 || original.height < 40) return emptyList()
+        val w = original.width; val h = original.height
+        val tiles = listOf(
+            intArrayOf(w / 2, 0, w, h), intArrayOf(0, 0, w / 2, h),
+            intArrayOf(0, 0, w, h / 2), intArrayOf(0, h / 2, w, h),
+            intArrayOf(w / 5, h / 5, w * 4 / 5, h * 4 / 5),
+        )
+        val acc = linkedSetOf<String>()
+        for ((x, y, x2, y2) in tiles) {
+            val tile = Bitmap.createBitmap(original, x, y, x2 - x, y2 - y)
+            acc.addAll(decodeOnce(tile, 2f))
+            tile.recycle()
+        }
+        return acc.toList()
+    }
 }
