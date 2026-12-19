@@ -370,13 +370,15 @@ class LiveScanActivity : AppCompatActivity() {
                     .setResolutionSelector(resolutionSelector)
                     .build()
                     .also { it.setSurfaceProvider(previewView.surfaceProvider) }
-                // 分析帧单独提分辨率（2026-12-19 密集长码实测）：1080p 整帧条纹
-                // 像素不够，1440p + 分块裁剪才解得出；预览保持 1080p 不卡，
-                // 定格图与预览同为 16:9，框位按比例映射不受影响。
+                // 分析帧单独提分辨率（2026-12-19 密集长码两轮实测）：标签在帧内
+                // 宽 1080 时整帧/半幅全灭、1440 才稳。vc49 请求 2560×1440 真机
+                // 仍扫不出，疑 CameraX 流组合把分析帧降到了 1080p——改请求
+                // 3840×2160 取最接近的更高档，并把实际帧尺寸打进诊断日志核验；
+                // 预览保持 1080p，定格框位按比例映射不受影响。
                 val analysisSelector = androidx.camera.core.resolutionselector.ResolutionSelector.Builder()
                     .setResolutionStrategy(
                         androidx.camera.core.resolutionselector.ResolutionStrategy(
-                            android.util.Size(2560, 1440),
+                            android.util.Size(3840, 2160),
                             androidx.camera.core.resolutionselector.ResolutionStrategy
                                 .FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
                         )
@@ -845,6 +847,8 @@ class LiveScanActivity : AppCompatActivity() {
     private val recentCodeSets = ArrayDeque<Set<String>>()
     private val confirmWindowSize = 5
     private val confirmMatches = 3
+    private var frameSizeLogged = false
+    private var emptyStreak = 0
 
     /** 把当前帧码集记入窗口，返回其中已确认（出现 ≥3 次）的码。 */
     private fun confirmedCodes(current: Set<String>): Set<String> {
@@ -910,7 +914,15 @@ class LiveScanActivity : AppCompatActivity() {
         // 必须按 rotationDegrees 旋转画面并同步变换坐标（2026-09-17 用户反馈"定格画面转了"）
         val rot = imageProxy.imageInfo.rotationDegrees
         imageProxy.close()
-        if (bmp != null) analyzeBitmap(bmp, rot)
+        if (bmp != null) {
+            // 实际分析帧尺寸只记一次（核验 CameraX 有没有把分辨率降档）
+            if (!frameSizeLogged) {
+                frameSizeLogged = true
+                android.util.Log.i("LiveScan", "analysis frame ${bmp.width}x${bmp.height} rot=$rot")
+                if (Diag.enabled) Diag.event("analysis_frame", mapOf("w" to bmp.width, "h" to bmp.height, "rot" to rot))
+            }
+            analyzeBitmap(bmp, rot)
+        }
     }
 
     /**
@@ -950,7 +962,10 @@ class LiveScanActivity : AppCompatActivity() {
                 // 微信却能扫（2026-09-28 用户反馈），逐级放大后解出并框位正确。
                 // USB 内窥镜分辨率低（640x480）：1D 码直接 1x，2D 码走渐进放大兜底。
                 val found = when {
+                    // pickMode 也要分块兜底（2026-12-19 TL-410X：整帧 1/2/3x 全灭、
+                    // 四分块 3x 能解；此前只有普通模式走 decodeTiled，点选模式扫不出）
                     pickMode -> ZxingDecoder.decodeWithPositionsProgressive(bmp)
+                        .ifEmpty { ZxingDecoder.decodeTiledWithPositions(bmp) }
                     // 集成码多码场景用并集解码（2026-10-01）："任一尺度解出即返回"的
                     // progressive 会在 1x 解出部分码后提前返回，小码永远没机会；
                     // 并集 1x/2x/3x 全跑，小码在高倍率被解出后并入结果。
@@ -962,11 +977,12 @@ class LiveScanActivity : AppCompatActivity() {
                     // 一旦解出集成码就够数早停；没解出时全跑，与并集结果相同。
                     wantIntegrated -> ZxingDecoder.decodeUnionUntil(bmp) { codes ->
                         codes.any { IntegratedCode.isPayload(it) }
-                    }.map { it to null }
+                    }.ifEmpty { ZxingDecoder.decodeTiled(bmp) }.map { it to null }
                     else -> ZxingDecoder.decode(bmp, 1f).ifEmpty { ZxingDecoder.decodeTiled(bmp) }.map { it to null }
                 }
                 if (generation != cameraGeneration) return@execute
                 if (found.isNotEmpty()) {
+                    emptyStreak = 0
                     if (Diag.enabled) {
                         Diag.event("scan_zxing", mapOf(
                             "mode" to if (wantIntegrated) "integrated" else if (pickMode) "pick" else "plain",
@@ -1018,8 +1034,10 @@ class LiveScanActivity : AppCompatActivity() {
                         }
                     }
                 } else {
-                    // 当前帧无码：清空确认窗口，重新累计。
-                    resetConfirmWindow()
+                    // 当前帧无码：连续 3 帧无码才清空确认窗口。密集码解码慢、
+                    // 处理帧稀疏，单帧漏解就清窗会让 3/5 确认永远凑不齐
+                    // （2026-12-19 TL-410X 扫不出嫌疑之一）。
+                    if (++emptyStreak >= 3) resetConfirmWindow()
                     // ⭐ 无条码 → 累计轮数，达到阈值启用 OCR 兜底。
                     // 用户原则："有条码的优先识别条码；没有条码的，就用 OCR 补。"
                     // 型号字段天然没有条码（用户明确指出），所以它的阈值取得更短。

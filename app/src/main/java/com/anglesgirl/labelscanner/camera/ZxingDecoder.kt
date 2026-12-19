@@ -358,25 +358,51 @@ object ZxingDecoder {
     }
 
     /**
-     * 分块裁剪解码（2026-12-19 TL-410X 整箱标签实测）：右侧一列密集长 Code128，
-     * 条纹细、静区被印字侵占、塑料膜反光，整帧 1x/增强都解不出；离线验证
-     * 裁右半放大 2x 能解出序列号。整帧失败时按左右/上下/中心分块（带重叠）
-     * 逐块 2x 解码取并集，相当于数字变焦对准局部。
+     * 分块裁剪解码（2026-12-19 TL-410X 整箱标签两轮实测）：右侧一列密集长
+     * Code128，条纹细、静区被印字侵占。离线用真机图（1536px）验证：
+     * 整图 0 码；标签在帧内宽 1440 时半幅 2x 能解，宽 1080 时整帧/半幅
+     * 全灭、**四分之一小块 3x 能解 6 条**（块越小、放大后条纹像素越够，
+     * 且邻近码的干扰越少）；箱号 CA 码反而只在 1x 解出、放大即丢。
+     * 故分块 = 四分块（带重叠）3x + 半幅/中心 2x + 半幅 1x，全部取并集。
      */
+    private fun tileSpecs(w: Int, h: Int): List<Pair<IntArray, Float>> = listOf(
+        // 四分块 3x（密集长码主力）
+        intArrayOf(0, 0, w * 5 / 8, h * 5 / 8) to 3f,
+        intArrayOf(w * 3 / 8, 0, w, h * 5 / 8) to 3f,
+        intArrayOf(0, h * 3 / 8, w * 5 / 8, h) to 3f,
+        intArrayOf(w * 3 / 8, h * 3 / 8, w, h) to 3f,
+        // 半幅/中心 2x
+        intArrayOf(w / 2, 0, w, h) to 2f, intArrayOf(0, 0, w / 2, h) to 2f,
+        intArrayOf(0, 0, w, h / 2) to 2f, intArrayOf(0, h / 2, w, h) to 2f,
+        intArrayOf(w / 5, h / 5, w * 4 / 5, h * 4 / 5) to 2f,
+        // 半幅 1x（箱号类放大即丢的码）
+        intArrayOf(w / 2, 0, w, h) to 1f, intArrayOf(0, h / 2, w, h) to 1f,
+    )
+
     fun decodeTiled(original: Bitmap): List<String> {
         if (original.width < 40 || original.height < 40) return emptyList()
-        val w = original.width; val h = original.height
-        val tiles = listOf(
-            intArrayOf(w / 2, 0, w, h), intArrayOf(0, 0, w / 2, h),
-            intArrayOf(0, 0, w, h / 2), intArrayOf(0, h / 2, w, h),
-            intArrayOf(w / 5, h / 5, w * 4 / 5, h * 4 / 5),
-        )
         val acc = linkedSetOf<String>()
-        for ((x, y, x2, y2) in tiles) {
+        for ((rect, scale) in tileSpecs(original.width, original.height)) {
+            val (x, y, x2, y2) = rect
             val tile = Bitmap.createBitmap(original, x, y, x2 - x, y2 - y)
-            acc.addAll(decodeOnce(tile, 2f))
+            acc.addAll(decodeOnce(tile, scale))
             tile.recycle()
         }
         return acc.toList()
+    }
+
+    /** 分块解码带位置（pickMode 定格点选兜底）：矩形坐标还原到原图。 */
+    fun decodeTiledWithPositions(original: Bitmap): List<Pair<String, android.graphics.Rect>> {
+        if (original.width < 40 || original.height < 40) return emptyList()
+        val acc = linkedMapOf<String, android.graphics.Rect>()
+        for ((rect, scale) in tileSpecs(original.width, original.height)) {
+            val (x, y, x2, y2) = rect
+            val tile = Bitmap.createBitmap(original, x, y, x2 - x, y2 - y)
+            for ((v, r) in decodeWithPositionsOnce(tile, scale)) {
+                acc.putIfAbsent(v, android.graphics.Rect(r.left + x, r.top + y, r.right + x, r.bottom + y))
+            }
+            tile.recycle()
+        }
+        return acc.map { (v, r) -> v to r }
     }
 }
