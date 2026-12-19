@@ -141,8 +141,76 @@ object RecordStore {
         } finally {
             database.endTransaction()
         }
-        // 外部 JSON 备份直接用传入数据，不再全量 load 一遍（原实现多一次 O(n) 全表读）
-        writeExternal(context, deduped)
+        // 外部 JSON 备份合并延迟写，不再同步全量序列化 + MediaStore 删/建（数据多时秒级卡顿）
+        scheduleExternalBackup(context)
+    }
+
+    private val backupLock = Any()
+    private var backupScheduled = false
+    private val backupExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "records-backup").apply { isDaemon = true }
+    }
+
+    /** 合并延迟外部备份：5 秒内多次保存只写一次，后台执行。 */
+    private fun scheduleExternalBackup(context: Context) {
+        val appContext = context.applicationContext
+        synchronized(backupLock) {
+            if (backupScheduled) return
+            backupScheduled = true
+        }
+        backupExecutor.execute {
+            try { Thread.sleep(5_000) } catch (_: InterruptedException) { }
+            synchronized(backupLock) { backupScheduled = false }
+            try { writeExternal(appContext, load(appContext)) } catch (_: Exception) { }
+        }
+    }
+
+    /** 增量更新一条（编辑页）：按旧 SN 定位，只改一行，不再全量 load+save。返回受影响行数。 */
+    fun updateBySerial(context: Context, oldSerial: String, record: LabelResult): Int {
+        ensureImported(context)
+        val db = LocalDatabase.get(context).writableDatabase
+        val n = db.update("records", values(record), "serial_number = ?", arrayOf(oldSerial.trim()))
+        if (n > 0) scheduleExternalBackup(context)
+        return n
+    }
+
+    /** 增量删一条（列表长按）：按 SN+托盘定位。 */
+    fun deleteBySerial(context: Context, serial: String, trayCode: String): Int {
+        ensureImported(context)
+        val db = LocalDatabase.get(context).writableDatabase
+        val n = db.delete(
+            "records", "serial_number = ? AND tray_code = ?",
+            arrayOf(serial.trim(), trayCode),
+        )
+        if (n > 0) scheduleExternalBackup(context)
+        return n
+    }
+
+    /** 增量删整托盘（或未分配记录）：单条 DELETE 走 tray_code 索引。 */
+    fun deleteByTray(context: Context, trayCode: String, unassigned: Boolean): Int {
+        ensureImported(context)
+        val db = LocalDatabase.get(context).writableDatabase
+        val n = if (unassigned) {
+            db.delete("records", "TRIM(tray_code) = ''", null)
+        } else {
+            db.delete("records", "tray_code = ?", arrayOf(trayCode))
+        }
+        if (n > 0) scheduleExternalBackup(context)
+        return n
+    }
+
+    /** 增量改托盘号：单条 UPDATE，不再全量 load+save。返回受影响行数。 */
+    fun renameTray(context: Context, oldTray: String, newTray: String, unassigned: Boolean): Int {
+        ensureImported(context)
+        val db = LocalDatabase.get(context).writableDatabase
+        val values = ContentValues().apply { put("tray_code", newTray) }
+        val n = if (unassigned) {
+            db.update("records", values, "TRIM(tray_code) = ''", null)
+        } else {
+            db.update("records", values, "tray_code = ?", arrayOf(oldTray))
+        }
+        if (n > 0) scheduleExternalBackup(context)
+        return n
     }
 
     /**

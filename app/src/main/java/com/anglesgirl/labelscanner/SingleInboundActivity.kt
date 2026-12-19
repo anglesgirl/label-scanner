@@ -562,7 +562,9 @@ class SingleInboundActivity : AppCompatActivity() {
         // 增量追加（按 SN upsert）+ 后台执行：扫描保存不再全量替换，数据多也不卡
         DbExecutor.run({
             RecordStore.append(this@SingleInboundActivity, records)
-            records.forEach { lookup69().learn(it.ean69, it.materialCode) }
+            // 同批同物料只 learn 一次，不逐条重复写
+            records.distinctBy { it.ean69 to it.materialCode }
+                .forEach { lookup69().learn(it.ean69, it.materialCode) }
             records.size
         }) { result ->
             result.onSuccess { saved ->

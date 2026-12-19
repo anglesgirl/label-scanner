@@ -51,13 +51,12 @@ class Barcode69Lookup(context: Context) {
         val m = materialCode.trim()
         if (m.isEmpty()) return null
         return try {
-            val obj = readMap()
+            // 走 material_code 索引单查，不再 readMap() 全表加载后遍历
+            ensureImported()
             var found: String? = null
-            val keys = obj.keys()
-            while (keys.hasNext()) {
-                val k = keys.next()
-                if (obj.optString(k) == m) { found = k; break }
-            }
+            LocalDatabase.get(appContext).readableDatabase.rawQuery(
+                "SELECT ean69 FROM barcode69_lookup WHERE material_code = ? LIMIT 1", arrayOf(m)
+            ).use { c -> if (c.moveToFirst()) found = c.getString(0) }
             found ?: lookupRemoteByMaterial(m)
         } catch (t: Throwable) {
             null
@@ -118,7 +117,25 @@ class Barcode69Lookup(context: Context) {
         LocalDatabase.get(appContext).writableDatabase.insertWithOnConflict(
             "barcode69_lookup", null, values, android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE
         )
-        writeExternal(readMap())
+        scheduleExternalBackup()
+    }
+
+    /**
+     * 外部 JSON 只是人工恢复备份，不再每次 learn 全量重写：
+     * 原实现 readMap() 全表读 + MediaStore 删/建文件，保存路径逐条 learn 时
+     * 是 O(n²)，数据多了点保存要等 2 秒。改为合并延迟备份（5 秒内多次只写一次，
+     * 后台线程执行，不阻塞保存）。
+     */
+    private fun scheduleExternalBackup() {
+        synchronized(backupLock) {
+            if (backupScheduled) return
+            backupScheduled = true
+        }
+        backupExecutor.execute {
+            try { Thread.sleep(5_000) } catch (_: InterruptedException) { }
+            synchronized(backupLock) { backupScheduled = false }
+            try { writeExternal(readMap()) } catch (_: Exception) { }
+        }
     }
 
     fun size(): Int {
@@ -202,5 +219,10 @@ class Barcode69Lookup(context: Context) {
     private companion object {
         const val EXT_FILE = "barcode69_lookup.json"
         const val EXT_DIR = "Download/LabelScanner"
+        private val backupLock = Any()
+        private var backupScheduled = false
+        private val backupExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+            Thread(r, "lookup69-backup").apply { isDaemon = true }
+        }
     }
 }

@@ -268,19 +268,9 @@ class RecordListActivity : AppCompatActivity() {
                     return@setPositiveButton
                 }
                 val oldTray = group.trayCode
-                // 改托盘号：加载+修改+全量保存整段在后台完成
+                // 改托盘号：单条 UPDATE 增量完成，后台执行
                 DbExecutor.run({
-                    val full = RecordStore.load(this@RecordListActivity).toMutableList()
-                    var count = 0
-                    for (r in full) {
-                        val matches = if (isUnassigned) r.trayCode.isBlank() else r.trayCode == oldTray
-                        if (matches) {
-                            r.trayCode = tray
-                            count++
-                        }
-                    }
-                    RecordStore.save(this@RecordListActivity, full)
-                    count
+                    RecordStore.renameTray(this@RecordListActivity, oldTray, tray, isUnassigned)
                 }) { result ->
                     result.onSuccess { count ->
                         checked.remove(oldTray)
@@ -310,13 +300,9 @@ class RecordListActivity : AppCompatActivity() {
                 else "将删除托盘 ${group.trayCode} 及其全部 $count 条记录，此操作不可恢复！",
             )
             .setPositiveButton("删除") { _, _ ->
-                // 加载+过滤+全量保存整段在后台完成，防主线程卡顿
+                // 单条 DELETE 增量删整托，后台完成
                 DbExecutor.run({
-                    val full = RecordStore.load(this@RecordListActivity).toMutableList()
-                    val kept = full.filterNot {
-                        if (isUnassigned) it.trayCode.isBlank() else it.trayCode == group.trayCode
-                    }
-                    RecordStore.save(this@RecordListActivity, kept)
+                    RecordStore.deleteByTray(this@RecordListActivity, group.trayCode, isUnassigned)
                 }) { result ->
                     result.onSuccess {
                         checked.remove(group.trayCode)
@@ -363,11 +349,9 @@ class RecordListActivity : AppCompatActivity() {
         }
         listDetail.setOnItemLongClickListener { _, _, position, _ ->
             val toDelete = selected[position]
-            // 删除单条：加载+过滤+保存整段后台完成
+            // 删除单条：增量 DELETE，后台完成
             DbExecutor.run({
-                val full = RecordStore.load(this@RecordListActivity).toMutableList()
-                full.removeAll { it.serialNumber == toDelete.serialNumber && it.trayCode == toDelete.trayCode }
-                RecordStore.save(this@RecordListActivity, full)
+                RecordStore.deleteBySerial(this@RecordListActivity, toDelete.serialNumber, toDelete.trayCode)
             }) { result ->
                 result.onSuccess {
                     Toast.makeText(this@RecordListActivity, "已删除 ${toDelete.serialNumber}", Toast.LENGTH_SHORT).show()

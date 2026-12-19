@@ -160,9 +160,18 @@ class LocalDatabase private constructor(context: Context) :
         }
     }
 
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        // WAL + NORMAL：写事务不再每次全量 fsync，数据多了保存明显更快；
+        // 断电最多丢最后一个事务，对本地采集数据可接受（导出/同步另有副本）。
+        db.enableWriteAheadLogging()
+        try { db.execSQL("PRAGMA synchronous=NORMAL") } catch (_: Exception) { }
+    }
+
     override fun onOpen(db: SQLiteDatabase) {
         super.onOpen(db)
         if (db.isReadOnly) return
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_barcode69_material ON barcode69_lookup(material_code)")
         // 自愈旧 v3 数据库：缺少哪张新增表/字段就补齐，已存在数据不受影响。
         createLedgerTables(db)
         createCountTables(db)

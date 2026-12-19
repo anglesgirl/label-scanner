@@ -109,14 +109,9 @@ class EditRecordActivity : AppCompatActivity() {
             return
         }
         findViewById<Button>(R.id.btnEditSave).isEnabled = false // 防重复点击
-        // 保存：以库中最新全量按下标写回，整体在后台完成
+        // 保存：按旧 SN 增量更新一行，后台完成（不再全量 load+save，数据多也不卡）
         DbExecutor.run({
-            val current = RecordStore.load(this@EditRecordActivity).toMutableList()
-            if (index >= current.size) 0 else {
-                current[index] = updated
-                RecordStore.save(this@EditRecordActivity, current)
-                1
-            }
+            RecordStore.updateBySerial(this@EditRecordActivity, old.serialNumber, updated)
         }) { result ->
             result.onSuccess { saved ->
                 if (saved == 0) {
