@@ -41,6 +41,9 @@
         <TextView style="@style/FieldLabel" android:text="69 商品码（段6）" />
         <EditText android:id="@+id/etEan69" style="@style/FieldInput" />
 
+        <TextView style="@style/FieldLabel" android:text="型号" />
+        <EditText android:id="@+id/etModel" style="@style/FieldInput" />
+
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

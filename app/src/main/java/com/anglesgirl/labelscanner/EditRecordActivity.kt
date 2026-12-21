@@ -8,6 +8,7 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
+import com.anglesgirl.labelscanner.data.Barcode69Lookup
 import com.anglesgirl.labelscanner.data.DbExecutor
 import com.anglesgirl.labelscanner.data.RecordStore
 import com.anglesgirl.labelscanner.model.LabelResult
@@ -29,6 +30,7 @@ class EditRecordActivity : AppCompatActivity() {
     private lateinit var etQty: EditText
     private lateinit var etDate: EditText
     private lateinit var etEan69: EditText
+    private lateinit var etModel: EditText
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -54,6 +56,7 @@ class EditRecordActivity : AppCompatActivity() {
         etQty = findViewById(R.id.etQty)
         etDate = findViewById(R.id.etDate)
         etEan69 = findViewById(R.id.etEan69)
+        etModel = findViewById(R.id.etModel)
 
         // 全量加载移后台线程，避免数据量大时打开编辑页卡顿
         DbExecutor.run({ RecordStore.load(this@EditRecordActivity) }) { result ->
@@ -74,6 +77,10 @@ class EditRecordActivity : AppCompatActivity() {
                 etQty.setText(r.quantity.toString())
                 etDate.setText(r.productionDate)
                 etEan69.setText(r.ean69)
+                // 记录没型号时从对照表补出来显示，保存时一并写回
+                etModel.setText(r.model.ifBlank {
+                    Barcode69Lookup(this).lookupEntry(r.ean69)?.model.orEmpty()
+                })
             }.onFailure {
                 Toast.makeText(this, "加载失败：${it.message}", Toast.LENGTH_SHORT).show()
                 finish()
@@ -103,6 +110,7 @@ class EditRecordActivity : AppCompatActivity() {
             quantity = etQty.text.toString().trim().toIntOrNull() ?: old.quantity,
             productionDate = etDate.text.toString().trim(),
             ean69 = etEan69.text.toString().trim(),
+            model = etModel.text.toString().trim(),
         )
         if (updated.serialNumber.isEmpty()) {
             Toast.makeText(this, "序列号不能为空", Toast.LENGTH_SHORT).show()
@@ -111,7 +119,13 @@ class EditRecordActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnEditSave).isEnabled = false // 防重复点击
         // 保存：按旧 SN 增量更新一行，后台完成（不再全量 load+save，数据多也不卡）
         DbExecutor.run({
-            RecordStore.updateBySerial(this@EditRecordActivity, old.serialNumber, updated)
+            val saved = RecordStore.updateBySerial(this@EditRecordActivity, old.serialNumber, updated)
+            // 人工改对的 69↔物料↔型号学进对照表，下次扫同款直接对
+            if (saved > 0 && updated.ean69.isNotBlank() && updated.materialCode.isNotBlank()) {
+                Barcode69Lookup(this@EditRecordActivity)
+                    .learn(updated.ean69, updated.materialCode, updated.model)
+            }
+            saved
         }) { result ->
             result.onSuccess { saved ->
                 if (saved == 0) {

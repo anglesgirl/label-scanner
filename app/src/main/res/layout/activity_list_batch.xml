@@ -180,6 +180,33 @@
             android:textColor="@color/ls_text"
             android:textColorHint="@color/ls_hint" />
     </LinearLayout>
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal">
+        <EditText
+            android:id="@+id/etBatchEan69"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_weight="1"
+            android:layout_marginEnd="5dp"
+            android:hint="69 商品码（可选）"
+            android:inputType="number"
+            android:singleLine="true"
+            android:textColor="@color/ls_text"
+            android:textColorHint="@color/ls_hint" />
+        <EditText
+            android:id="@+id/etBatchModel"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_weight="1"
+            android:layout_marginStart="5dp"
+            android:hint="型号（可选）"
+            android:inputType="textCapCharacters|textNoSuggestions"
+            android:singleLine="true"
+            android:textColor="@color/ls_text"
+            android:textColorHint="@color/ls_hint" />
+    </LinearLayout>
 
     <TextView
         android:layout_width="match_parent"

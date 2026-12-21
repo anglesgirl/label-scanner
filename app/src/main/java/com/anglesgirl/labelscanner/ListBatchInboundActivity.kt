@@ -23,6 +23,7 @@ import androidx.recyclerview.widget.RecyclerView
 import com.anglesgirl.labelscanner.camera.CameraCaptureMode
 import com.anglesgirl.labelscanner.camera.ImageIn
 import com.anglesgirl.labelscanner.camera.StaticRecognizer
+import com.anglesgirl.labelscanner.data.Barcode69Lookup
 import com.anglesgirl.labelscanner.data.DbExecutor
 import com.anglesgirl.labelscanner.data.RecordStore
 import com.anglesgirl.labelscanner.model.BatchHeaderParser
@@ -49,12 +50,16 @@ class ListBatchInboundActivity : AppCompatActivity() {
     private lateinit var etTrayCode: EditText
     private lateinit var etMaterial: EditText
     private lateinit var etDate: EditText
+    private lateinit var etEan69: EditText
+    private lateinit var etModel: EditText
     private lateinit var etManualCode: EditText
     private lateinit var rvCodes: RecyclerView
     private lateinit var btnSave: Button
     private lateinit var btnSelectAll: Button
 
     private var captureStage = CaptureStage.HEADER
+    /** 表头 69 码与物料不一致警告；未解除时保存不 learn，防误识别污染对照表。 */
+    private var eanMismatchWarning = ""
     private var recognizing = false
     private val items = mutableListOf<Item>()
     private val adapter = CodeAdapter()
@@ -82,6 +87,8 @@ class ListBatchInboundActivity : AppCompatActivity() {
         etTrayCode = findViewById(R.id.etBatchTrayCode)
         etMaterial = findViewById(R.id.etBatchMaterial)
         etDate = findViewById(R.id.etBatchDate)
+        etEan69 = findViewById(R.id.etBatchEan69)
+        etModel = findViewById(R.id.etBatchModel)
         etManualCode = findViewById(R.id.etManualCode)
         rvCodes = findViewById(R.id.rvBatchCodes)
         btnSave = findViewById(R.id.btnBatchSave)
@@ -179,6 +186,9 @@ class ListBatchInboundActivity : AppCompatActivity() {
         if (stage == CaptureStage.HEADER) {
             etMaterial.setText("")
             etDate.setText("")
+            etEan69.setText("")
+            etModel.setText("")
+            eanMismatchWarning = ""
         }
         tvStatus.text = if (stage == CaptureStage.HEADER) {
             "正在识别物料与日期…"
@@ -243,16 +253,38 @@ class ListBatchInboundActivity : AppCompatActivity() {
         if (stage == CaptureStage.HEADER) {
             val parsed = LabelParser.parse(codes, ocrText)
             val material = BatchHeaderParser.extractMaterialCode(ocrText)
+                ?: parsed.materialCode.takeIf { it.isNotBlank() }
             val date = BatchHeaderParser.extractProductionDate(ocrText)
                 ?: parsed.productionDate.takeIf { it.isNotBlank() && it != "19000101" }
             if (!material.isNullOrBlank()) etMaterial.setText(material)
             if (!date.isNullOrBlank()) etDate.setText(date)
-            tvHeaderStatus.text = when {
+            if (parsed.ean69.isNotBlank()) etEan69.setText(parsed.ean69)
+            if (parsed.model.isNotBlank()) etModel.setText(parsed.model)
+            crossCheckHeader()
+            // 本地对照表没有时远程反查一次，回来再比对（表头物料读错靠这步拦）
+            val headerEan = etEan69.text.toString().trim()
+            if (headerEan.isNotBlank() && Barcode69Lookup(this).lookupEntry(headerEan) == null) {
+                Barcode69Lookup(this).lookupRemote(headerEan) { hit ->
+                    if (hit != null) runOnUiThread {
+                        if (etEan69.text.toString().trim() == headerEan) {
+                            crossCheckHeader()
+                            if (eanMismatchWarning.isNotBlank()) tvHeaderStatus.text =
+                                tvHeaderStatus.text.toString() + "\n" + eanMismatchWarning
+                        }
+                    }
+                }
+            }
+            val eanModelNote = listOf(
+                etEan69.text.toString().trim().takeIf { it.isNotBlank() }?.let { "69码 $it" },
+                etModel.text.toString().trim().takeIf { it.isNotBlank() }?.let { "型号 $it" },
+            ).filterNotNull().joinToString(" · ")
+            tvHeaderStatus.text = (when {
                 !material.isNullOrBlank() && !date.isNullOrBlank() -> "已识别：$material · $date（请核对）"
                 !material.isNullOrBlank() -> "已识别物料：$material；请确认或补填生产日期"
                 !date.isNullOrBlank() -> "已识别日期：$date；请确认或补填物料编码"
                 else -> "未能可靠识别字段，请手动填写物料编码和生产日期"
-            }
+            }) + (if (eanModelNote.isNotBlank()) "\n$eanModelNote" else "") +
+                (if (eanMismatchWarning.isNotBlank()) "\n$eanMismatchWarning" else "")
             tvStatus.text = "基础信息已更新。确认物料和日期后，扫描集成码页；日期可手动修正。"
             return
         }
@@ -311,9 +343,50 @@ class ListBatchInboundActivity : AppCompatActivity() {
         updateCounts()
     }
 
+    /**
+     * 表头 69↔物料↔型号互查（与单条/单箱同规则）：缺的一边自动补，
+     * 两边都有且不一致只警告不覆盖。返回警告文本（空=一致或无从比对）。
+     */
+    private fun crossCheckHeader(): String {
+        eanMismatchWarning = ""
+        fun norm(v: String) = if (v.length == 10) v + "01" else v
+        val lookup = Barcode69Lookup(this)
+        var ean = etEan69.text.toString().trim()
+        val material = etMaterial.text.toString().trim()
+        if (ean.isBlank() && material.isNotBlank()) {
+            val hit = lookup.lookupEntryByMaterial(norm(material))
+                ?: lookup.lookupEntryByMaterial(material)
+            if (hit != null) {
+                ean = hit.first
+                etEan69.setText(ean)
+                if (etModel.text.toString().trim().isBlank() && hit.second.model.isNotBlank()) {
+                    etModel.setText(hit.second.model)
+                }
+            }
+        }
+        if (ean.isNotBlank()) {
+            val entry = lookup.lookupEntry(ean)
+            if (entry != null) {
+                if (material.isBlank()) etMaterial.setText(norm(entry.materialCode))
+                if (etModel.text.toString().trim().isBlank() && entry.model.isNotBlank()) {
+                    etModel.setText(entry.model)
+                }
+                val m = etMaterial.text.toString().trim()
+                if (m.isNotBlank() && norm(entry.materialCode) != norm(m)) {
+                    eanMismatchWarning =
+                        "⚠️ 69码对应物料 ${norm(entry.materialCode)} 与识别物料 ${norm(m)} 不一致，请核对"
+                }
+            }
+        }
+        return eanMismatchWarning
+    }
+
     private fun saveChecked() {
+        crossCheckHeader()
         val trayCode = etTrayCode.text.toString().trim()
         val material = etMaterial.text.toString().trim()
+        val ean69 = etEan69.text.toString().trim()
+        val model = etModel.text.toString().trim()
         val dateInput = etDate.text.toString().trim()
         val date = LabelParser.normalizeDate(dateInput)
         if (trayCode.isBlank()) {
@@ -353,12 +426,20 @@ class ListBatchInboundActivity : AppCompatActivity() {
                 materialCode = material,
                 quantity = 1,
                 productionDate = date,
+                ean69 = ean69,
+                model = model,
                 trayCode = trayCode,
             )
         }
         val selectedIntegratedCodeCount = checked.count { IntegratedCode.isPayload(it.value) }
         btnSave.isEnabled = false
-        DbExecutor.run({ RecordStore.append(this@ListBatchInboundActivity, records) }) { result ->
+        val learnEan = ean69.takeIf { it.isNotBlank() && eanMismatchWarning.isBlank() }
+        DbExecutor.run({
+            RecordStore.append(this@ListBatchInboundActivity, records)
+            // 表头确认无误后学进对照表；警告未解除不学，防误识别物料污染
+            if (learnEan != null) Barcode69Lookup(this@ListBatchInboundActivity)
+                .learn(learnEan, material, model)
+        }) { result ->
             btnSave.isEnabled = true
             result.onSuccess {
                 // Keep the final scan list visible, but never save these rows twice.
@@ -372,7 +453,8 @@ class ListBatchInboundActivity : AppCompatActivity() {
                     "已保存 ${records.size} 个序列号（来自 ${checked.size} 个勾选码，其中集成码 $selectedIntegratedCodeCount 个）",
                     Toast.LENGTH_LONG,
                 ).show()
-                tvStatus.text = "已保存 ${records.size} 个独立序列号；托盘码已写入每条记录。清单保留本批内容，可继续逐页扫描。"
+                tvStatus.text = "已保存 ${records.size} 个独立序列号；托盘码已写入每条记录。清单保留本批内容，可继续逐页扫描。" +
+                    (if (eanMismatchWarning.isNotBlank()) "\n$eanMismatchWarning（本次未更新69对照表）" else "")
             }.onFailure { error ->
                 Toast.makeText(this@ListBatchInboundActivity, "保存失败：${error.message}", Toast.LENGTH_LONG).show()
                 tvStatus.text = "保存失败：${error.message}"

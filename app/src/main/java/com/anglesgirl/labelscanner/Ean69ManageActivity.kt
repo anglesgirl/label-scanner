@@ -14,6 +14,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
+import com.anglesgirl.labelscanner.data.Barcode69Lookup
 import com.anglesgirl.labelscanner.data.Barcode69Sync
 import com.anglesgirl.labelscanner.data.Turso69Client
 import java.util.concurrent.Executors
@@ -78,7 +79,11 @@ class Ean69ManageActivity : AppCompatActivity() {
         val c = list[index]
         AlertDialog.Builder(this)
             .setTitle("⚠️ 冲突 ${index + 1}/${list.size}")
-            .setMessage("69 码：${c.ean}\n\n本地记录：${c.localMaterial}\n云端记录：${c.remoteMaterial}\n\n哪一个是正确的？")
+            .setMessage("69 码：${c.ean}\n\n本地记录：${c.localMaterial}" +
+                (if (c.localModel.isNotBlank()) "（型号 ${c.localModel}）" else "") +
+                "\n云端记录：${c.remoteMaterial}" +
+                (if (c.remoteModel.isNotBlank()) "（型号 ${c.remoteModel}）" else "") +
+                "\n\n哪一个是正确的？")
             .setCancelable(false)
             .setPositiveButton("用本地") { _, _ ->
                 Barcode69Sync.resolve(this, c, useRemote = false)
@@ -123,7 +128,7 @@ class Ean69ManageActivity : AppCompatActivity() {
         val url = SettingsActivity.getUrl(this)
         val token = SettingsActivity.getToken(this)
         executor.execute {
-            val list = Turso69Client.listAll(url, token)
+            val list = Turso69Client.listAllEntries(url, token)
             runOnUiThread {
                 rebuild(list)
                 tvStatus.text = "共 ${list.size} 条映射（云端）"
@@ -131,7 +136,7 @@ class Ean69ManageActivity : AppCompatActivity() {
         }
     }
 
-    private fun rebuild(entries: List<Triple<String, String, String>>) {
+    private fun rebuild(entries: List<Turso69Client.Row>) {
         llList.removeAllViews()
         if (entries.isEmpty()) {
             val tv = TextView(this).apply {
@@ -142,12 +147,16 @@ class Ean69ManageActivity : AppCompatActivity() {
             llList.addView(tv)
             return
         }
-        for ((ean, code, name) in entries) {
+        for (entry in entries) {
             val row = LayoutInflater.from(this).inflate(R.layout.item_ean69_row, llList, false)
-            row.findViewById<TextView>(R.id.tvEan69Code).text = ean
+            row.findViewById<TextView>(R.id.tvEan69Code).text = entry.ean
             row.findViewById<TextView>(R.id.tvEan69Material).text =
-                if (name.isBlank()) "→ $code" else "→ $code（$name）"
-            row.findViewById<Button>(R.id.btnEan69Del).setOnClickListener { confirmDelete(ean) }
+                (if (entry.name.isBlank()) "→ ${entry.materialCode}"
+                 else "→ ${entry.materialCode}（${entry.name}）") +
+                (if (entry.model.isNotBlank()) " · 型号 ${entry.model}" else " · 型号未填（点行补）")
+            // 点行编辑物料/名称/型号
+            row.setOnClickListener { showEditDialog(entry) }
+            row.findViewById<Button>(R.id.btnEan69Del).setOnClickListener { confirmDelete(entry.ean) }
             llList.addView(row)
         }
     }
@@ -177,8 +186,14 @@ class Ean69ManageActivity : AppCompatActivity() {
         }
     }
 
+    /** 编辑一条已有映射（物料/名称/型号，69 码不变）。 */
+    private fun showEditDialog(entry: Turso69Client.Row) =
+        showUpsertDialog(entry.ean, entry.materialCode, entry.name, entry.model)
+
     /** 新增/修改映射（同 69 码重复保存 = 覆盖） */
-    private fun showAddDialog() {
+    private fun showAddDialog() = showUpsertDialog("", "", "", "")
+
+    private fun showUpsertDialog(ean0: String, mat0: String, name0: String, model0: String) {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(56, 24, 56, 8)
@@ -189,15 +204,17 @@ class Ean69ManageActivity : AppCompatActivity() {
             inputType = if (isPassword) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             else InputType.TYPE_CLASS_TEXT
         }
-        val etEan = field("69 商品码（13 位）")
-        val etMat = field("物料编码（SAP 号）")
-        val etName = field("物料名称（可选）")
+        val etEan = field("69 商品码（13 位）").apply { setText(ean0) }
+        val etMat = field("物料编码（SAP 号）").apply { setText(mat0) }
+        val etName = field("物料名称（可选）").apply { setText(name0) }
+        val etModel = field("型号（可选）").apply { setText(model0) }
         layout.addView(etEan)
         layout.addView(etMat)
         layout.addView(etName)
+        layout.addView(etModel)
 
         AlertDialog.Builder(this)
-            .setTitle("➕ 新增 69码→物料 映射")
+            .setTitle(if (ean0.isBlank()) "➕ 新增 69码→物料 映射" else "✏️ 编辑 69码→物料 映射")
             .setView(layout)
             .setPositiveButton("保存") { _, _ ->
                 val ean = etEan.text.toString().trim()
@@ -206,17 +223,19 @@ class Ean69ManageActivity : AppCompatActivity() {
                     tvStatus.text = "⚠️ 69码和物料编码必填"
                     return@setPositiveButton
                 }
-                upsertEntry(ean, mat, etName.text.toString().trim())
+                upsertEntry(ean, mat, etName.text.toString().trim(), etModel.text.toString().trim())
             }
             .setNegativeButton("取消", null)
             .show()
     }
 
-    private fun upsertEntry(ean: String, mat: String, name: String) {
+    private fun upsertEntry(ean: String, mat: String, name: String, model: String) {
         val url = SettingsActivity.getUrl(this)
         val token = SettingsActivity.getToken(this)
         executor.execute {
-            val err = Turso69Client.upsert(url, token, ean, mat, name.ifEmpty { null })
+            val err = Turso69Client.upsert(url, token, ean, mat, name.ifEmpty { null }, model)
+            // 本地对照表同步改，扫码立刻用新值，不等下次云同步
+            if (err == null) Barcode69Lookup(this).learn(ean, mat, model)
             runOnUiThread {
                 if (err == null) {
                     tvStatus.text = "✅ 已保存 $ean → $mat"
