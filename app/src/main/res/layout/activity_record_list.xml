@@ -23,6 +23,28 @@
         android:textSize="12sp"
         android:textColor="@color/ls_text_dim" />
 
+    <EditText
+        android:id="@+id/etTraySearch"
+        android:layout_width="match_parent"
+        android:layout_height="48dp"
+        android:layout_marginHorizontal="12dp"
+        android:layout_marginBottom="4dp"
+        android:hint="🔍 按托盘号搜索（支持部分匹配）"
+        android:inputType="textCapCharacters|textNoSuggestions"
+        android:singleLine="true"
+        android:textColor="@color/ls_text"
+        android:textColorHint="@color/ls_hint" />
+
+    <TextView
+        android:id="@+id/tvTraySearchCount"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingHorizontal="16dp"
+        android:paddingBottom="4dp"
+        android:textSize="11sp"
+        android:textColor="@color/ls_text_dim"
+        android:visibility="gone" />
+
     <!-- 托盘分组（动态 CheckBox 行） -->
     <ScrollView
         android:layout_width="match_parent"

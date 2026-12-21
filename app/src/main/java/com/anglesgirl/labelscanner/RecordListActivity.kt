@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.view.View
 import android.widget.Button
 import android.widget.CheckBox
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
@@ -36,6 +37,8 @@ class RecordListActivity : AppCompatActivity() {
     private lateinit var tvEmpty: TextView
     private lateinit var btnExportWms: Button
     private lateinit var btnSelectAll: Button
+    private lateinit var etTraySearch: EditText
+    private lateinit var tvTraySearchCount: TextView
 
     private var allRecords: List<LabelResult> = emptyList()
     private var groups: List<TrayGroup> = emptyList()
@@ -104,6 +107,13 @@ class RecordListActivity : AppCompatActivity() {
         btnExportWms = findViewById(R.id.btnExportWms)
         btnSelectAll = findViewById(R.id.btnSelectAll)
 
+        etTraySearch = findViewById(R.id.etTraySearch)
+        tvTraySearchCount = findViewById(R.id.tvTraySearchCount)
+        etTraySearch.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) { rebuildTrayRows() }
+        })
         btnExportWms.setOnClickListener { exportSelected() }
         btnSelectAll.setOnClickListener { toggleSelectAll() }
 
@@ -153,9 +163,30 @@ class RecordListActivity : AppCompatActivity() {
         rebuildDetail()
     }
 
+    /** 搜索框过滤后的托盘组：按托盘号部分匹配（不分大小写），空搜索=全部。 */
+    private fun visibleGroups(): List<TrayGroup> {
+        val q = if (::etTraySearch.isInitialized) etTraySearch.text.toString().trim() else ""
+        if (q.isBlank()) return groups
+        return groups.filter { it.trayCode.contains(q, ignoreCase = true) }
+    }
+
     private fun rebuildTrayRows() {
         llTrayGroups.removeAllViews()
-        for (g in groups) {
+        val visible = visibleGroups()
+        val q = if (::etTraySearch.isInitialized) etTraySearch.text.toString().trim() else ""
+        if (::tvTraySearchCount.isInitialized) {
+            tvTraySearchCount.visibility = if (q.isBlank()) View.GONE else View.VISIBLE
+            if (q.isNotBlank()) tvTraySearchCount.text =
+                "搜索「$q」：${visible.size} / ${groups.size} 个托盘（全选只选搜到的）"
+        }
+        if (visible.isEmpty() && groups.isNotEmpty()) {
+            llTrayGroups.addView(TextView(this).apply {
+                text = "没有托盘号包含「$q」的托盘，清空搜索看全部"
+                textSize = 13f
+                setPadding(16, 16, 16, 16)
+            })
+        }
+        for (g in visible) {
             val row = CheckBox(this)
             val snCount = g.items.size
             val boxCount = g.items.map { it.boxCode }.filter { it.isNotBlank() }.distinct().size
@@ -366,8 +397,9 @@ class RecordListActivity : AppCompatActivity() {
 
     private fun toggleSelectAll() {
         selectAllState = !selectAllState
-        if (selectAllState) checked.addAll(groups.map { it.trayCode })
-        else checked.clear()
+        // 搜索中全选/清空只作用于搜到的托盘，不动没搜到的勾选
+        val visible = visibleGroups().map { it.trayCode }
+        if (selectAllState) checked.addAll(visible) else checked.removeAll(visible.toSet())
         rebuildTrayRows()
         rebuildDetail()
     }
