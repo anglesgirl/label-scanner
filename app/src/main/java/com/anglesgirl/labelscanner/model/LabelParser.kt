@@ -223,8 +223,29 @@ object LabelParser {
                 !prevIsTime && !nextIsWeek && !dottedAndWeek
             } else true
         }
+        var pendingPoLine = false
         for (line in lines) {
+            // PO# 订单号行整行跳过（2026-12-21 TL-410X：PO 与 SAP 同为 12 位
+            // 末尾 01，先到先得抢物料）；字段名与值分行时下一行裸数字同样跳过。
+            if (Regex("(?i)(?:\\b[PS][O0]\\s*#|采购订单|订单号)").containsMatchIn(line)) {
+                pendingPoLine = !line.any { it.isDigit() }
+                continue
+            }
+            if (pendingPoLine) {
+                pendingPoLine = false
+                if (line.trim().matches(Regex("^\\d{10,12}$"))) continue
+            }
             applyOcrLine(result, line, lookup69)
+        }
+        // SN 前缀佐证：≥2 个 SN 共享同一 12 位纯数字前缀时该前缀就是 SAP，
+        // 压过先到的 PO 条码/OCR 裸行值（与 BoxParser/BoxScanClassifier 同规则）。
+        val snPrefix = barcodes.map { it.trim() }
+            .filter { it.length > 12 && it.take(12).all { ch -> ch.isDigit() } && it.any { ch -> ch.isLetter() } }
+            .groupBy { it.take(12) }.entries.maxByOrNull { it.value.size }
+            ?.takeIf { it.value.size >= 2 }?.key
+        if (snPrefix != null && result.materialCode != snPrefix) {
+            result.materialCode = snPrefix
+            result.materialFromEan69 = false
         }
 
         // 6. 兜底：无物料编码 + 69 码反查失败 → 标记需人工输入（上层 UI 提示）

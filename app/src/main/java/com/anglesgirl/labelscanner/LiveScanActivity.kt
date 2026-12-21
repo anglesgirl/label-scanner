@@ -395,10 +395,20 @@ class LiveScanActivity : AppCompatActivity() {
                 // 仍扫不出，疑 CameraX 流组合把分析帧降到了 1080p——改请求
                 // 3840×2160 取最接近的更高档，并把实际帧尺寸打进诊断日志核验；
                 // 预览保持 1080p，定格框位按比例映射不受影响。
+                // ⚠️ 单字段补扫（托盘/物料/箱号/日期）不吃 4K（2026-12-21 用户报
+                // 托盘号识别超级慢）：4K 帧每帧 toBitmap+tryHarder 全图解码，
+                // 单帧数百毫秒起，3/5 确认要凑 3 帧成功，体感数秒。托盘码是
+                // 大码，1080p 像素充足（vc49 前就是 1080p 且不慢）；密集长码
+                // 只在整箱/批量 SN 场景出现，那两条路保留 4K。
+                val analysisSize = if (wantField.isNotEmpty()) {
+                    android.util.Size(1920, 1080)
+                } else {
+                    android.util.Size(3840, 2160)
+                }
                 val analysisSelector = androidx.camera.core.resolutionselector.ResolutionSelector.Builder()
                     .setResolutionStrategy(
                         androidx.camera.core.resolutionselector.ResolutionStrategy(
-                            android.util.Size(3840, 2160),
+                            analysisSize,
                             androidx.camera.core.resolutionselector.ResolutionStrategy
                                 .FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
                         )
@@ -869,6 +879,8 @@ class LiveScanActivity : AppCompatActivity() {
     private val confirmMatches = 3
     private var frameSizeLogged = false
     private var emptyStreak = 0
+    /** 单字段补扫渐进解码连续失败次数（分块兜底抽稀计数，见 analyzeBitmap）。 */
+    private var pickFailStreak = 0
 
     /** 把当前帧码集记入窗口，返回其中已确认（出现 ≥3 次）的码。 */
     private fun confirmedCodes(current: Set<String>): Set<String> {
@@ -987,8 +999,22 @@ class LiveScanActivity : AppCompatActivity() {
                 val found = when {
                     // pickMode 也要分块兜底（2026-12-19 TL-410X：整帧 1/2/3x 全灭、
                     // 四分块 3x 能解；此前只有普通模式走 decodeTiled，点选模式扫不出）
-                    pickMode -> ZxingDecoder.decodeWithPositionsProgressive(bmp)
-                        .ifEmpty { ZxingDecoder.decodeTiledWithPositions(bmp) }
+                    pickMode -> {
+                        val progressive = ZxingDecoder.decodeWithPositionsProgressive(bmp)
+                        when {
+                            progressive.isNotEmpty() -> {
+                                pickFailStreak = 0
+                                progressive
+                            }
+                            // 单字段补扫分块兜底抽稀（2026-12-21 托盘慢）：分块一轮
+                            // 11 次解码，失败帧每帧全跑会把帧周期拖到秒级，确认
+                            // 窗口迟迟凑不齐。单字段每 6 次失败才跑一轮分块；
+                            // 批量 SN（wantField 空）密集码靠分块，保持每帧跑。
+                            wantField.isEmpty() || ++pickFailStreak % 6 == 0 ->
+                                ZxingDecoder.decodeTiledWithPositions(bmp)
+                            else -> emptyList()
+                        }
+                    }
                     // 集成码多码场景用并集解码（2026-10-01）："任一尺度解出即返回"的
                     // progressive 会在 1x 解出部分码后提前返回，小码永远没机会；
                     // 并集 1x/2x/3x 全跑，小码在高倍率被解出后并入结果。
@@ -1176,8 +1202,15 @@ class LiveScanActivity : AppCompatActivity() {
         llPickBar.visibility = android.view.View.VISIBLE
         beep()
         zxingPool.execute {
-            val union = ZxingDecoder.decodeWithPositionsUnion(displayBmp)
-                .map { (v, r) -> BarcodePickOverlay.Pickable(v, r) }
+            // 单字段补扫不定格并集重解（2026-12-21 托盘慢）：并集 1x/2x/3x+
+            // 增强共 7 遍解码，单字段只要一个值，progressive 已解出的框够用，
+            // 跳过并集直接用 fallback，定格即出框。批量 SN 保留并集补小码。
+            val union = if (wantField.isNotEmpty()) {
+                emptyList()
+            } else {
+                ZxingDecoder.decodeWithPositionsUnion(displayBmp)
+                    .map { (v, r) -> BarcodePickOverlay.Pickable(v, r) }
+            }
             // 兜底（理论上走不到：并集 ⊇ progressive 的结果）：用 progressive 的框，
             // 注意坐标系是未旋转的 bmp，要同步变换到 displayBmp。
             val items = if (union.isNotEmpty()) union else fallback.mapNotNull { (v, r) ->

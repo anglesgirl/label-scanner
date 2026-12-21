@@ -278,10 +278,22 @@ object BoxParser {
         // “SAP.” 字段名与值可能分行（OCR 列优先排版：字段名一列、值一列），
         // 字段名行本身没数字时，下一行裸数字就是印的 SAP（pendingSapLine）。
         var pendingSapLine = false
+        var pendingPoLine = false
+        // PO# 订单号行整行跳过（2026-12-21 TL-410X：PO 249522061601 与 SAP
+        // 同为 12 位末尾 01，先到先得抢物料、真 SAP 被放弃）；字段名与值分行时
+        // 下一行裸数字同样跳过。P0 是 OCR 把 O 读成 0 的常见误读。
+        val poLine = Regex("(?i)(?:\\b[PS][O0]\\s*#|采购订单|订单号)")
         for (line in ocrLines) {
             val l = line.trim()
             if (l.isEmpty()) continue
-            if (l.contains("订单号")) continue
+            if (poLine.containsMatchIn(l)) {
+                pendingPoLine = !l.any { it.isDigit() }
+                continue
+            }
+            if (pendingPoLine) {
+                pendingPoLine = false
+                if (SAP_NUM.matcher(l).matches()) continue
+            }
             val upper = l.uppercase()
             if (pendingSapLine) {
                 pendingSapLine = false
@@ -539,6 +551,19 @@ object BoxParser {
         // 69 反查只在物料为空时才补位（见上），绝不能压过贴纸码：双码成立时
         // materialFromEan69 强制清掉，D 列以来源判定为准。
         var secondMaterial = ""
+        // SN 前缀佐证（2026-12-21 TL-410X）：≥2 个 SN 共享同一 12 位纯数字前缀
+        // （201051004101AA06xx）时该前缀就是 SAP，压过先到的 PO 条码/裸行值；
+        // 条码候选不是它 → 那是 PO 号，不成立双码。奔图双码标签 SN 是 VA 型、
+        // 无数字前缀，不受影响。
+        val snPrefix = barcodes.map { it.trim() }
+            .filter { it.length > 12 && it.take(12).all { ch -> ch.isDigit() } && it.any { ch -> ch.isLetter() } }
+            .groupBy { it.take(12) }.entries.maxByOrNull { it.value.size }
+            ?.takeIf { it.value.size >= 2 }?.key
+        if (snPrefix != null) {
+            material = snPrefix
+            materialFromEan69 = false
+            if (barcodeMaterial != snPrefix) barcodeMaterial = ""
+        }
         val dualByBarcode = barcodeMaterial.isNotEmpty() && sapLineMaterial.isNotEmpty() &&
             barcodeMaterial != sapLineMaterial && !isPadPair(barcodeMaterial, sapLineMaterial)
         val dualByOcr = !dualByBarcode && barcodeMaterial.isEmpty() &&

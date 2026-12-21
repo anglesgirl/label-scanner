@@ -121,4 +121,24 @@ class BoxParserDualMaterialTest {
         assertEquals("", r.secondMaterialCode)
         assertTrue(r.materialFromEan69)
     }
+
+    @Test
+    fun poBarcode_sapFromSnPrefix_poNotMaterial() {
+        // 2026-12-21 TL-410X：PO 条码 249522061601 先到、与 SAP 同为 12 位
+        // 末尾 01。拍照路径同样以 SN 前缀定 SAP，PO 不进物料也不进第二编码。
+        val barcodes = listOf(
+            "249522061601", "6936358021142",
+            "201051004101AA06T9", "201051004101AA06TA", "201051004101AA06TF",
+            "CA70127P01303342",
+        )
+        val ocr = listOf(
+            "MODEL TL-410X", "PO#", "249522061601",
+            "SAP.", "201051004101", "QTY.", "10 PCS", "DATE", "2022.07.27",
+        ).joinToString("\n")
+        val r = BoxParser.parse(barcodes, ocr)
+        assertEquals("201051004101", r.materialCode)
+        assertEquals("", r.secondMaterialCode)
+        assertEquals(3, r.serialNumbers.size)
+        assertEquals("CA70127P01303342", r.boxCode)
+    }
 }

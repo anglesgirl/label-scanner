@@ -43,6 +43,10 @@ object BoxScanClassifier {
     private val EAN13 = Regex("^69\\d{11}$")
     private val SAP_NUM = Regex("^\\d{10,12}$")
     private val SAP_LABELED = Regex("(?i)SAP[^0-9]{0,3}(\\d{10,12})")
+    /** PO# 订单号行（2026-12-21 TL-410X：PO 249522061601 与 SAP 同为 12 位末尾 01，
+     *  先到先得把 PO 抢进物料框、真 SAP 201051004101 被放弃）。含 PO# 的行整行跳过，
+     *  字段名与值分行时下一行裸数字同样跳过。P0 是 OCR 把 O 读成 0 的常见误读。 */
+    private val PO_LINE = Regex("(?i)(?:\\b[PS][O0]\\s*#|采购订单|订单号)")
     /** 箱号：16 位纯数字（如 1110054025000029，条码常带 -9 后缀，先剥掉再认）。 */
     private val BOX16 = Regex("^(\\d{16})(?:-\\d+)?$")
 
@@ -148,11 +152,20 @@ object BoxScanClassifier {
         if (qty <= 0) {
             qty = parseQty(ocrLines.map { it.trim() }.filter { it.isNotEmpty() })
         }
+        var pendingPoLine = false
         for (i in ocrLines.indices) {
             val line = ocrLines[i].trim()
             if (line.isEmpty()) continue
-            // 订单号不是物料：10 位订单号常被误认成物料编码，含订单号的行整行跳过。
-            if (line.contains("订单号")) continue
+            // PO#/订单号不是物料：整行跳过；字段名与值分行（"PO#" 一行、值下一行）时
+            // 下一行裸数字也跳过，否则 PO 值以裸行身份照样抢进物料框。
+            if (PO_LINE.containsMatchIn(line)) {
+                pendingPoLine = !line.any { it.isDigit() }
+                continue
+            }
+            if (pendingPoLine) {
+                pendingPoLine = false
+                if (SAP_NUM.matches(line)) continue
+            }
             if (SAP_NUM.matches(line)) material = preferMaterial(material, line)
             else SAP_LABELED.find(line)?.groupValues?.get(1)?.let {
                 material = preferMaterial(material, it)
@@ -196,12 +209,21 @@ object BoxScanClassifier {
         val barcodeMaterial = sapCandidates.firstOrNull { it.length in 11..12 && it.endsWith("01") }
             ?: sapCandidates.firstOrNull()
             ?: ""
-        if (material.isEmpty()) {
-            material = barcodeMaterial
-        }
         // 混合码：排除 EAN69 与物料码，剩下的才参与 SN/箱号之分。
         // 16 位箱号码已摘出，不参与。
         val mixed = codes.filter { !EAN13.matches(it) && !SAP_NUM.matches(it) && BOX16.find(it) == null }
+        // SN 前缀佐证（2026-12-21 TL-410X）：一箱 SN 以 SAP 物料号开头
+        // （201051004101AA06xx），≥2 个 SN 共享同一 12 位纯数字前缀时，
+        // 该前缀就是 SAP，优先级最高——压过先到的 PO 条码/裸行值。
+        // PO 与 SAP 同为 12 位末尾 01 时 preferMaterial 分不清，只有 SN 前缀能分。
+        val snPrefix = mixed.filter { it.length > 12 && it.take(12).all { ch -> ch.isDigit() } }
+            .groupBy { it.take(12) }.entries.maxByOrNull { it.value.size }
+            ?.takeIf { it.value.size >= 2 }?.key
+        if (snPrefix != null) {
+            material = snPrefix
+        } else if (material.isEmpty()) {
+            material = barcodeMaterial
+        }
         var sns = when {
             material.isNotEmpty() -> {
                 val prefixed = mixed.filter { it.startsWith(material) }
@@ -271,7 +293,11 @@ object BoxScanClassifier {
         // 定进物料框，后来帧贴纸条码扫出来时，D 列改成贴纸码、印制 SAP 进第二编码。
         // 一旦分出双码，第二编码就粘住（后到的帧 OCR 糊也不能把它翻掉）。
         var secondMaterial = state.secondMaterialCode
-        if (barcodeMaterial.isNotEmpty() && sapLabeled.isNotEmpty() &&
+        if (snPrefix != null && barcodeMaterial != snPrefix) {
+            // SN 前缀已定 SAP，条码候选不是它 → 那是 PO 号，不是贴纸码，
+            // 不成立双码；早先帧误分的第二编码一并清掉。
+            secondMaterial = ""
+        } else if (barcodeMaterial.isNotEmpty() && sapLabeled.isNotEmpty() &&
             barcodeMaterial != sapLabeled && !isPadPair(barcodeMaterial, sapLabeled)
         ) {
             material = barcodeMaterial

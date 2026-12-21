@@ -114,4 +114,35 @@ class BoxScanClassifierDualTest {
         assertEquals(8, BoxScanClassifier.extractQty("QTY.\n8 PCS"))
         assertEquals(0, BoxScanClassifier.extractQty("MODEL CPJ3000\nSAP. 301603100201"))
     }
+
+    @Test
+    fun poBarcode_sapFromSnPrefix_poNotMaterial() {
+        // 2026-12-21 TL-410X 真机：PO 249522061601 与 SAP 201051004101 同为
+        // 12 位末尾 01，PO 先到抢进物料框、真 SAP 被放弃。SN 前缀佐证定 SAP，
+        // PO 不成立双码、第二编码为空。PO 行 OCR 与裸值都不能进物料。
+        val s = BoxScanClassifier.accumulate(
+            BoxScanState(),
+            listOf(
+                "249522061601", "6936358021142",
+                "201051004101AA06T9", "201051004101AA06TA", "201051004101AA06TF",
+                "CA70127P01303342",
+            ),
+            listOf("PO# 249522061601", "SAP. 201051004101", "QTY. 10 PCS", "2022.07.27"),
+        )
+        assertEquals("201051004101", s.materialCode)
+        assertEquals("", s.secondMaterialCode)
+        assertEquals(3, s.serialNumbers.size)
+        assertEquals("CA70127P01303342", s.boxCode)
+    }
+
+    @Test
+    fun poValueOnNextLine_notMaterial() {
+        // PO# 字段名与值分行：下一行裸数字是 PO 值，不能以裸行身份进物料。
+        val s = BoxScanClassifier.accumulate(
+            BoxScanState(), emptyList(),
+            listOf("PO#", "249522061601", "SAP.", "201051004101", "QTY. 10 PCS"),
+        )
+        assertEquals("201051004101", s.materialCode)
+        assertEquals("", s.secondMaterialCode)
+    }
 }
