@@ -11,6 +11,26 @@ import java.io.File
 
 /** 69 码映射仓库。SQLite 是主数据源，旧 SP/JSON 只在首次启动时导入。 */
 class Barcode69Lookup(context: Context) {
+
+    /** 对照表一条：69 码对应的物料编码 + 型号（型号可空，旧数据没有）。 */
+    data class Entry(val materialCode: String, val model: String = "")
+
+    fun lookupEntry(ean69: String): Entry? {
+        val ean = ean69.trim(); if (ean.isEmpty()) return null
+        ensureImported()
+        LocalDatabase.get(appContext).readableDatabase.rawQuery(
+            "SELECT material_code, model FROM barcode69_lookup WHERE ean69 = ?", arrayOf(ean)
+        ).use { c -> return if (c.moveToFirst()) Entry(c.getString(0) ?: "", c.getString(1) ?: "") else null }
+    }
+
+    fun lookupEntryByMaterial(materialCode: String): Pair<String, Entry>? {
+        val m = materialCode.trim(); if (m.isEmpty()) return null
+        ensureImported()
+        LocalDatabase.get(appContext).readableDatabase.rawQuery(
+            "SELECT ean69, model FROM barcode69_lookup WHERE material_code = ? LIMIT 1", arrayOf(m)
+        ).use { c -> return if (c.moveToFirst()) (c.getString(0) ?: "") to Entry(m, c.getString(1) ?: "") else null }
+    }
+
     private val appContext = context.applicationContext
     private val prefs: SharedPreferences =
         appContext.getSharedPreferences("barcode69_lookup", Context.MODE_PRIVATE)
@@ -107,12 +127,15 @@ class Barcode69Lookup(context: Context) {
         return n
     }
 
-    fun learn(ean69: String, materialCode: String) {
+    fun learn(ean69: String, materialCode: String, model: String = "") {
         val ean = ean69.trim(); val material = materialCode.trim()
         if (ean.isEmpty() || material.isEmpty()) return
         ensureImported()
+        // 型号没识别到时保留对照表里已有的，不被空值冲掉
+        val keepModel = model.trim().ifEmpty { lookupEntry(ean)?.model ?: "" }
         val values = ContentValues().apply {
-            put("ean69", ean); put("material_code", material); put("updated_at", System.currentTimeMillis())
+            put("ean69", ean); put("material_code", material); put("model", keepModel)
+            put("updated_at", System.currentTimeMillis())
         }
         LocalDatabase.get(appContext).writableDatabase.insertWithOnConflict(
             "barcode69_lookup", null, values, android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE

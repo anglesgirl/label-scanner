@@ -73,6 +73,8 @@ class SingleBoxInboundActivity : AppCompatActivity() {
     private var scanAppendToSn = false
     private var materialFromEan69 = false
     private var recognizedEan69 = ""
+    private var recognizedModel = ""
+    private var eanMismatchWarning = ""
 
     /**
      * 物料输入框当前显示的是 69 码还是物料编码。
@@ -265,6 +267,8 @@ class SingleBoxInboundActivity : AppCompatActivity() {
                     lastKnownEan69 = ""
                     lastKnownMaterial = ""
                     recognizedEan69 = ""
+                    recognizedModel = ""
+                    eanMismatchWarning = ""
                     showingEan69 = false
                     findViewById<Button>(R.id.btnToggle69).text = "69"
                     val parsedBox = BoxParser.parse(
@@ -325,7 +329,8 @@ class SingleBoxInboundActivity : AppCompatActivity() {
                         etSecondMaterial.setText("")
                         llSecondMaterial.visibility = android.view.View.GONE
                     }
-                    recognizedEan69 = box.ean69
+                    if (box.ean69.isNotBlank()) recognizedEan69 = box.ean69
+                    if (box.model.isNotBlank()) recognizedModel = box.model
                     materialFromEan69 = box.materialFromEan69
                     // 箱号需要标红易混字符 —— 它跟 SN 一样是"人要看字符"的字段。
                     // 但只在它其实来自 OCR 兜底时才标：条码/扫码枪给的值不会认错字符。
@@ -341,6 +346,8 @@ class SingleBoxInboundActivity : AppCompatActivity() {
                     rebuildSnList()
                     val tips = mutableListOf<String>()
                     if (box.materialFromEan69) tips.add("🔴 商品码提供的补码：${box.materialCode}")
+                    if (eanMismatchWarning.isNotBlank()) tips.add(eanMismatchWarning)
+                    if (recognizedEan69.isNotBlank()) tips.add("69码：$recognizedEan69" + if (recognizedModel.isNotBlank()) " · 型号：$recognizedModel" else "")
                     if (box.materialCode.isBlank()) tips.add("⚠️ 未识别到物料(SAP)，请手动输入")
                     if (box.boxCode.isBlank()) tips.add("⚠️ 未识别到箱号，请手动输入")
                     if (box.productionDate.isBlank()) tips.add("⚠️ 未识别到日期，请手动输入")
@@ -357,6 +364,7 @@ class SingleBoxInboundActivity : AppCompatActivity() {
                             lookup69().lookupRemote(ean) { material ->
                                 runOnUiThread {
                                     if (material != null && etMaterial.text.toString().isBlank()) {
+                                        recognizedEan69 = ean
                                         val padded = CandidateNormalizer.normalize(material, "material")
                                         etMaterial.setText(padded)
                                         materialFromEan69 = true
@@ -439,12 +447,13 @@ class SingleBoxInboundActivity : AppCompatActivity() {
                 trayCode = tray,
                 ean69 = recognizedEan69,
                 materialFromEan69 = materialFromEan69,
+                model = recognizedModel,
             )
         }
         // 增量追加（按 SN upsert）+ 后台执行：扫描保存不再全量替换
         DbExecutor.run({
             RecordStore.append(this@SingleBoxInboundActivity, records)
-            if (recognizedEan69.isNotBlank()) lookup69().learn(recognizedEan69, material)
+            if (recognizedEan69.isNotBlank()) lookup69().learn(recognizedEan69, material, recognizedModel)
         }) { result ->
             result.onSuccess {
                 LastSavedHint.refresh(this@SingleBoxInboundActivity, findViewById(R.id.tvLastSavedSn))
@@ -471,6 +480,8 @@ class SingleBoxInboundActivity : AppCompatActivity() {
         snFromOcr.clear()
         codeCandidates.clear()
         recognizedEan69 = ""
+        recognizedModel = ""
+        eanMismatchWarning = ""
         materialFromEan69 = false
         rebuildSnList()
         rebuildCodeCandidates()
@@ -601,24 +612,32 @@ class SingleBoxInboundActivity : AppCompatActivity() {
         val m = material.trim()
         val e = ean69.trim()
         if (m.isNotEmpty()) lastKnownMaterial = m
-        if (e.isNotEmpty()) lastKnownEan69 = e
+        if (e.isNotEmpty()) { lastKnownEan69 = e; recognizedEan69 = e }
+        eanMismatchWarning = ""
+        fun norm(v: String) = if (v.length == 10) v + "01" else v
 
+        if (e.isNotEmpty()) {
+            val entry = lookup69().lookupEntry(e)
+            if (entry != null) {
+                if (recognizedModel.isBlank() && entry.model.isNotBlank()) recognizedModel = entry.model
+                if (m.isEmpty()) {
+                    lastKnownMaterial = CandidateNormalizer.normalize(entry.materialCode, "material")
+                } else if (norm(entry.materialCode) != norm(m)) {
+                    // 69 码匹配的物料与识别到的物料不一致：物料可能误识别，提示人工核对，不自动覆盖
+                    eanMismatchWarning = "⚠️ 69码对应物料 ${norm(entry.materialCode)} 与识别物料 ${norm(m)} 不一致，请核对"
+                }
+            }
+        }
         if (m.isNotEmpty() && e.isEmpty()) {
-            val found = lookup69().lookupByMaterial(m)
-            if (!found.isNullOrBlank()) {
-                lastKnownEan69 = found
-                lookup69().learn(found, m)
+            val hit = lookup69().lookupEntryByMaterial(norm(m)) ?: lookup69().lookupEntryByMaterial(m)
+            if (hit != null) {
+                lastKnownEan69 = hit.first
+                recognizedEan69 = hit.first
+                if (recognizedModel.isBlank() && hit.second.model.isNotBlank()) recognizedModel = hit.second.model
             }
         }
-        if (e.isNotEmpty() && m.isEmpty()) {
-            val found = lookup69().lookup(e)
-            if (!found.isNullOrBlank()) {
-                lastKnownMaterial = CandidateNormalizer.normalize(found, "material")
-                lookup69().learn(e, found)
-            }
-        }
-        if (m.isNotEmpty() && e.isNotEmpty()) {
-            lookup69().learn(e, m)
+        if (m.isNotEmpty() && recognizedEan69.isNotEmpty() && eanMismatchWarning.isEmpty()) {
+            lookup69().learn(recognizedEan69, norm(m), recognizedModel)
         }
     }
 

@@ -38,6 +38,7 @@ class LocalDatabase private constructor(context: Context) :
             """CREATE TABLE barcode69_lookup (
                 ean69 TEXT PRIMARY KEY NOT NULL,
                 material_code TEXT NOT NULL,
+                model TEXT NOT NULL DEFAULT '',
                 updated_at INTEGER NOT NULL
             )"""
         )
@@ -172,6 +173,10 @@ class LocalDatabase private constructor(context: Context) :
         super.onOpen(db)
         if (db.isReadOnly) return
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_barcode69_material ON barcode69_lookup(material_code)")
+        // 69 对照表补型号列（2026-12-21：69↔物料↔型号三者互查/比对）
+        if (!hasColumn(db, "barcode69_lookup", "model")) {
+            db.execSQL("ALTER TABLE barcode69_lookup ADD COLUMN model TEXT NOT NULL DEFAULT ''")
+        }
         // 自愈旧 v3 数据库：缺少哪张新增表/字段就补齐，已存在数据不受影响。
         createLedgerTables(db)
         createCountTables(db)
