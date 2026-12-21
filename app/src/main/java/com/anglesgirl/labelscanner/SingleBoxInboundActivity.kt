@@ -453,7 +453,10 @@ class SingleBoxInboundActivity : AppCompatActivity() {
         // 增量追加（按 SN upsert）+ 后台执行：扫描保存不再全量替换
         DbExecutor.run({
             RecordStore.append(this@SingleBoxInboundActivity, records)
-            if (recognizedEan69.isNotBlank()) lookup69().learn(recognizedEan69, material, recognizedModel)
+            // 不一致警告未解除时不 learn，避免误识别物料污染对照表
+            if (recognizedEan69.isNotBlank() && eanMismatchWarning.isBlank()) {
+                lookup69().learn(recognizedEan69, material, recognizedModel)
+            }
         }) { result ->
             result.onSuccess {
                 LastSavedHint.refresh(this@SingleBoxInboundActivity, findViewById(R.id.tvLastSavedSn))

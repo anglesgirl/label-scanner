@@ -112,16 +112,30 @@ class CountRegisterActivity : AppCompatActivity() {
             }
         }
         // 69 商品码 → 查本地对照表换物料编码；没建过对照的，物料留空手填。
-        if (material == null && ean69 != null) {
-            material = Barcode69Lookup(this).lookup(ean69)
-            if (material == null) {
-                tvStatus.text = "69 码 $ean69 未建物料对照，物料请手动填写（先在入库页扫一次可建对照）"
+        // 物料与 69 码都扫到时比对：对照物料与识别物料不一致 → 警告人工核对，不自动覆盖。
+        var eanNote = ""
+        if (ean69 != null) {
+            val entry = Barcode69Lookup(this).lookupEntry(ean69)
+            fun norm(v: String) = if (v.length == 10) v + "01" else v
+            when {
+                entry == null && material == null ->
+                    tvStatus.text = "69 码 $ean69 未建物料对照，物料请手动填写（先在入库页扫一次可建对照）"
+                entry != null && material == null -> {
+                    material = entry.materialCode
+                    if (entry.model.isNotBlank()) eanNote = "69码 $ean69 · 型号：${entry.model}"
+                }
+                entry != null && material != null && norm(entry.materialCode) != norm(material!!) ->
+                    eanNote = "⚠️ 69码对应物料 ${norm(entry.materialCode)} 与识别物料 ${norm(material!!)} 不一致，请核对"
+                entry != null && entry.model.isNotBlank() ->
+                    eanNote = "69码 $ean69 · 型号：${entry.model}"
             }
         }
         if (material != null) etMaterial.setText(material)
         if (date != null && date != CountStore.DATE_UNKNOWN) etDate.setText(date)
         tvStatus.text = when {
-            material != null && date != null -> "已填物料编码与标签日期，核对后输数量"
+            eanNote.startsWith("⚠️") -> eanNote
+            material != null && date != null -> "已填物料编码与标签日期，核对后输数量" +
+                if (eanNote.isNotEmpty()) "\n$eanNote" else ""
             material != null -> "已填物料编码，未识别到日期，可手动填写"
             date != null -> "只识别到日期，物料编码请手动填写"
             ean69 != null && material == null -> tvStatus.text.toString()
@@ -210,8 +224,22 @@ class CountRegisterActivity : AppCompatActivity() {
     private fun applyScanned(code: String) {
         when (scanTarget) {
             "tray" -> etTray.setText(code)
-            "material" -> CandidateNormalizer.applyWithCheck(this, code, "material") { v ->
-                etMaterial.setText(v)
+            "material" -> {
+                val v = code.trim()
+                if (v.length == 13 && v.startsWith("69")) {
+                    val entry = Barcode69Lookup(this).lookupEntry(v)
+                    if (entry != null) {
+                        etMaterial.setText(entry.materialCode)
+                        tvStatus.text = "🔁 69码 $v → 物料 ${entry.materialCode}" +
+                            if (entry.model.isNotBlank()) " · 型号：${entry.model}" else ""
+                    } else {
+                        tvStatus.text = "69 码 $v 未建物料对照，物料请手动填写（先在入库页扫一次可建对照）"
+                    }
+                } else {
+                    CandidateNormalizer.applyWithCheck(this, code, "material") { mv ->
+                        etMaterial.setText(mv)
+                    }
+                }
             }
             "date" -> {
                 val normalized = LabelParser.normalizeDate(code)

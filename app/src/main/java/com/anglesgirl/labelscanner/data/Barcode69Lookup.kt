@@ -127,6 +127,42 @@ class Barcode69Lookup(context: Context) {
         return n
     }
 
+    /** 读出本地全表带型号（69 码 → 物料+型号），供同步比对用。 */
+    fun allLocalEntries(): Map<String, Entry> {
+        ensureImported()
+        val out = LinkedHashMap<String, Entry>()
+        try {
+            LocalDatabase.get(appContext).readableDatabase.rawQuery(
+                "SELECT ean69, material_code, model FROM barcode69_lookup", null
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val ean = c.getString(0)?.trim().orEmpty()
+                    val mat = c.getString(1)?.trim().orEmpty()
+                    if (ean.isNotEmpty() && mat.isNotEmpty()) {
+                        out[ean] = Entry(mat, c.getString(2)?.trim().orEmpty())
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            android.util.Log.w("Barcode69Lookup", "读本地全表(带型号)失败", t)
+        }
+        return out
+    }
+
+    /** 批量写入带型号（同步拉取用）：只补本地没有的；已有但型号为空的补型号。 */
+    fun putIfAbsentEntries(items: Map<String, Entry>): Int {
+        var n = 0
+        for ((ean, entry) in items) {
+            val cur = lookupEntry(ean)
+            when {
+                cur == null -> { learn(ean, entry.materialCode, entry.model); n++ }
+                cur.model.isBlank() && entry.model.isNotBlank() &&
+                    cur.materialCode == entry.materialCode -> learn(ean, cur.materialCode, entry.model)
+            }
+        }
+        return n
+    }
+
     fun learn(ean69: String, materialCode: String, model: String = "") {
         val ean = ean69.trim(); val material = materialCode.trim()
         if (ean.isEmpty() || material.isEmpty()) return
@@ -181,9 +217,13 @@ class Barcode69Lookup(context: Context) {
                 val now = System.currentTimeMillis()
                 val values = ContentValues()
                 old.keys().forEach { ean ->
-                    val material = old.optString(ean).trim()
+                    // 备份格式两种：旧版纯字符串物料；新版 {"material":..,"model":..}
+                    val obj = old.optJSONObject(ean)
+                    val material = (obj?.optString("material") ?: old.optString(ean)).trim()
+                    val model = obj?.optString("model")?.trim().orEmpty()
                     if (material.isNotEmpty()) {
-                        values.clear(); values.put("ean69", ean); values.put("material_code", material); values.put("updated_at", now)
+                        values.clear(); values.put("ean69", ean); values.put("material_code", material)
+                        values.put("model", model); values.put("updated_at", now)
                         db.insertWithOnConflict("barcode69_lookup", null, values, android.database.sqlite.SQLiteDatabase.CONFLICT_IGNORE)
                     }
                 }
@@ -195,8 +235,13 @@ class Barcode69Lookup(context: Context) {
 
     private fun readMap(): JSONObject {
         val out = JSONObject()
-        LocalDatabase.get(appContext).readableDatabase.rawQuery("SELECT ean69, material_code FROM barcode69_lookup", null).use { c ->
-            while (c.moveToNext()) out.put(c.getString(0), c.getString(1))
+        LocalDatabase.get(appContext).readableDatabase.rawQuery("SELECT ean69, material_code, model FROM barcode69_lookup", null).use { c ->
+            while (c.moveToNext()) {
+                val model = c.getString(2)?.trim().orEmpty()
+                // 有型号写对象带上型号，换机恢复不丢；无型号保持旧纯字符串格式
+                if (model.isEmpty()) out.put(c.getString(0), c.getString(1))
+                else out.put(c.getString(0), JSONObject().put("material", c.getString(1)).put("model", model))
+            }
         }
         return out
     }

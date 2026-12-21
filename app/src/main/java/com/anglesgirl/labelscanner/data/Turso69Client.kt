@@ -36,15 +36,43 @@ object Turso69Client {
         return if (code.isNotEmpty()) code to (name.ifEmpty { null }) else null
     }
 
-    /** 写入/更新一条（管理端用）：成功返回 null，失败返回错误信息 */
-    fun upsert(baseUrl: String, token: String, ean: String, materialCode: String, name: String?): String? {
-        val sql = "INSERT OR REPLACE INTO ean69_lookup (ean, material_code, material_name, created_at) VALUES (?, ?, ?, ?)"
+    /** 云端一行：69 码 + 物料 + 物料名称 + 型号（型号列后加，旧库可能没有）。 */
+    data class Row(val ean: String, val materialCode: String, val name: String, val model: String = "")
+
+    private var modelColumnReady = false
+
+    /** 给云端表补型号列（幂等尝试，失败不阻断：后续查询自动回落旧列）。 */
+    fun ensureModelColumn(baseUrl: String, token: String) {
+        if (modelColumnReady) return
         val body = JSONObject().put("requests", JSONArray().put(
             JSONObject().put("type", "execute").put("stmt", JSONObject()
-                .put("sql", sql)
-                .put("args", JSONArray()
-                    .put(txt(ean)).put(txt(materialCode)).put(txt(name ?: "")).put(txt("2026-08-11")))
-            )
+                .put("sql", "ALTER TABLE ean69_lookup ADD COLUMN model TEXT DEFAULT ''"))
+        ))
+        // 已有该列时报错属正常；无论成败都标记已尝试，避免每次同步重复发
+        post(baseUrl, token, body)
+        modelColumnReady = true
+    }
+
+    /** 写入/更新一条（管理端用）：成功返回 null，失败返回错误信息 */
+    fun upsert(baseUrl: String, token: String, ean: String, materialCode: String, name: String?): String? =
+        upsert(baseUrl, token, ean, materialCode, name, "")
+
+    /** 带型号写入；云端无 model 列时回落旧四列写法，型号暂不同步但物料照常。 */
+    fun upsert(baseUrl: String, token: String, ean: String, materialCode: String, name: String?, model: String): String? {
+        ensureModelColumn(baseUrl, token)
+        val withModel = execUpsert(baseUrl, token,
+            "INSERT OR REPLACE INTO ean69_lookup (ean, material_code, material_name, model, created_at) VALUES (?, ?, ?, ?, ?)",
+            listOf(ean, materialCode, name ?: "", model, "2026-08-11"))
+        if (withModel == null) return null
+        return execUpsert(baseUrl, token,
+            "INSERT OR REPLACE INTO ean69_lookup (ean, material_code, material_name, created_at) VALUES (?, ?, ?, ?)",
+            listOf(ean, materialCode, name ?: "", "2026-08-11"))
+    }
+
+    private fun execUpsert(baseUrl: String, token: String, sql: String, args: List<String>): String? {
+        val arr = JSONArray(); args.forEach { arr.put(txt(it)) }
+        val body = JSONObject().put("requests", JSONArray().put(
+            JSONObject().put("type", "execute").put("stmt", JSONObject().put("sql", sql).put("args", arr))
         ))
         val resp = post(baseUrl, token, body) ?: return "请求失败"
         val first = resp.optJSONArray("results")?.optJSONObject(0)
@@ -66,24 +94,36 @@ object Turso69Client {
     }
 
     /** 查询全部映射（管理端列表用）：返回 (ean, materialCode, materialName) 列表 */
-    fun listAll(baseUrl: String, token: String): List<Triple<String, String, String>> {
+    fun listAll(baseUrl: String, token: String): List<Triple<String, String, String>> =
+        listAllEntries(baseUrl, token).map { Triple(it.ean, it.materialCode, it.name) }
+
+    /** 查询全部映射带型号；云端无 model 列时回落三列查询（型号为空）。 */
+    fun listAllEntries(baseUrl: String, token: String): List<Row> {
+        ensureModelColumn(baseUrl, token)
+        queryRows(baseUrl, token,
+            "SELECT ean, material_code, material_name, model FROM ean69_lookup ORDER BY ean")?.let { return it }
+        return queryRows(baseUrl, token,
+            "SELECT ean, material_code, material_name FROM ean69_lookup ORDER BY ean") ?: emptyList()
+    }
+
+    private fun queryRows(baseUrl: String, token: String, sql: String): List<Row>? {
         val body = JSONObject().put("requests", JSONArray().put(
-            JSONObject().put("type", "execute").put("stmt", JSONObject()
-                .put("sql", "SELECT ean, material_code, material_name FROM ean69_lookup ORDER BY ean"))
+            JSONObject().put("type", "execute").put("stmt", JSONObject().put("sql", sql))
         ))
-        val resp = post(baseUrl, token, body) ?: return emptyList()
-        val first = resp.optJSONArray("results")?.optJSONObject(0) ?: return emptyList()
-        if (first.optString("type") != "ok") return emptyList()
+        val resp = post(baseUrl, token, body) ?: return null
+        val first = resp.optJSONArray("results")?.optJSONObject(0) ?: return null
+        if (first.optString("type") != "ok") return null
         val rows = first.optJSONObject("response")?.optJSONObject("result")?.optJSONArray("rows")
-            ?: return emptyList()
+            ?: return null
         return buildList {
             for (i in 0 until rows.length()) {
                 val row = rows.optJSONArray(i) ?: continue
                 val ean = row.optJSONObject(0)?.optString("value", "") ?: ""
                 val code = row.optJSONObject(1)?.optString("value", "") ?: ""
                 val name = row.optJSONObject(2)?.optString("value", "") ?: ""
+                val model = row.optJSONObject(3)?.optString("value", "") ?: ""
                 if (ean.isNotEmpty() && code.isNotEmpty()) {
-                    add(Triple(ean, code, name.ifBlank { "" }))
+                    add(Row(ean, code, name, model))
                 }
             }
         }

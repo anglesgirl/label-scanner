@@ -50,6 +50,26 @@ class SingleInboundActivity : AppCompatActivity() {
 
     /** 最近识别/输入到的 69 码。切到物料视图时它不显示，但保存时仍要用。 */
     private var recognizedEan69 = ""
+    private var recognizedModel = ""
+    private var eanMismatchWarning = ""
+
+    /**
+     * 69 码与物料比对（与单箱页同规则）：对照表有此 69 码时，
+     * 型号补进 recognizedModel；对照物料与识别物料不一致 → 警告提示人工核对，不自动覆盖。
+     * 返回警告文案（无警告为空串）。
+     */
+    private fun crossCheckEan(ean: String, material: String): String {
+        eanMismatchWarning = ""
+        if (ean.isBlank()) return ""
+        val entry = lookup69().lookupEntry(ean) ?: return ""
+        if (recognizedModel.isBlank() && entry.model.isNotBlank()) recognizedModel = entry.model
+        fun norm(v: String) = if (v.length == 10) v + "01" else v
+        val m = material.trim()
+        if (m.isNotEmpty() && norm(entry.materialCode) != norm(m)) {
+            eanMismatchWarning = "⚠️ 69码对应物料 ${norm(entry.materialCode)} 与识别物料 ${norm(m)} 不一致，请核对"
+        }
+        return eanMismatchWarning
+    }
 
     /**
      * 当前有效的 69 码值。
@@ -257,6 +277,8 @@ class SingleInboundActivity : AppCompatActivity() {
         etMaterial.setText(result.materialCode)
         etDate.setText(result.productionDate)
         recognizedEan69 = result.ean69
+        recognizedModel = result.model
+        crossCheckEan(result.ean69, result.materialCode)
         if (showingEan69 && result.ean69.isNotBlank()) etMaterial.setText(result.ean69)
         snList.clear()
         if (result.serialNumber.isNotBlank()) snList.add(result.serialNumber)
@@ -285,13 +307,18 @@ class SingleInboundActivity : AppCompatActivity() {
         var tips = ""
         tvStatus.setTextColor(if (result.materialFromEan69) cc(R.color.ls_err) else cc(R.color.ls_primary))
         if (result.materialFromEan69) tips = "🔴 商品码提供的补码：${result.materialCode}"
+        if (eanMismatchWarning.isNotBlank()) tips = (if (tips.isEmpty()) "" else "$tips\n") + eanMismatchWarning
+        if (recognizedEan69.isNotBlank()) tips = (if (tips.isEmpty()) "" else "$tips\n") +
+            "69码：$recognizedEan69" + if (recognizedModel.isNotBlank()) " · 型号：$recognizedModel" else ""
         if (result.materialCode.isBlank()) {
-            tips = "⚠️ 未识别到物料"
+            tips = (if (tips.isEmpty()) "" else "$tips\n") + "⚠️ 未识别到物料"
             // 远程反查（Turso 库）
             if (result.ean69.isNotBlank()) {
                 lookup69().lookupRemote(result.ean69) { material ->
                     runOnUiThread {
                         if (material != null && etMaterial.text.toString().isBlank()) {
+                            recognizedEan69 = result.ean69
+                            crossCheckEan(result.ean69, material)
                             val padded = CandidateNormalizer.normalize(material, "material")
                             etMaterial.setText(padded)
                             tvStatus.text = "🔁 69码远程反查物料: $padded（可修改）" +
@@ -336,12 +363,16 @@ class SingleInboundActivity : AppCompatActivity() {
                 recognizedEan69 = ean
                 ean
             } else {
-                lookup69().lookupByMaterial(cur)?.also { recognizedEan69 = it } ?: cur
+                lookup69().lookupEntryByMaterial(
+                    if (cur.length == 10) cur + "01" else cur
+                )?.also { recognizedEan69 = it.first; if (recognizedModel.isBlank()) recognizedModel = it.second.model }?.first
+                    ?: lookup69().lookupByMaterial(cur)?.also { recognizedEan69 = it } ?: cur
             }
         } else {
             val ean = if (cur.length == 13 && cur.startsWith("69")) cur else recognizedEan69
             if (ean.isNotBlank()) {
                 recognizedEan69 = ean
+                crossCheckEan(ean, "")
                 lookup69().lookup(ean) ?: cur
             } else cur
         }
@@ -372,8 +403,18 @@ class SingleInboundActivity : AppCompatActivity() {
         val local = lookup69().lookup(ean)
         if (local != null) {
             val padded = CandidateNormalizer.normalize(local, "material")
+            val cur = etMaterial.text.toString().trim()
+            val curMaterial = if (cur.length == 13 && cur.startsWith("69")) "" else cur
+            val warn = crossCheckEan(ean, curMaterial)
+            if (warn.isNotBlank()) {
+                tvStatus.text = warn
+                return
+            }
+            showingEan69 = false
+            findViewById<Button>(R.id.btnToggle69).text = "69"
             etMaterial.setText(padded)
-            tvStatus.text = "🔁 本地反查命中：$ean → $padded"
+            tvStatus.text = "🔁 本地反查命中：$ean → $padded" +
+                if (recognizedModel.isNotBlank()) " · 型号：$recognizedModel" else ""
             return
         }
         // 2. 未配置远程库
@@ -498,9 +539,15 @@ class SingleInboundActivity : AppCompatActivity() {
                     }
                     3 -> CandidateNormalizer.applyWithCheck(this, code, "ean69") { v ->
                         recognizedEan69 = v
+                        val cur = etMaterial.text.toString().trim()
+                        val curMaterial = if (cur.length == 13 && cur.startsWith("69")) "" else cur
+                        val warn = crossCheckEan(v, curMaterial)
                         val m = lookup69().lookup(v)
-                        if (m != null) etMaterial.setText(m)
-                        else { showingEan69 = true; etMaterial.setText(v) }
+                        when {
+                            warn.isNotBlank() -> tvStatus.text = warn
+                            m != null -> { showingEan69 = false; etMaterial.setText(m) }
+                            else -> { showingEan69 = true; etMaterial.setText(v) }
+                        }
                         Toast.makeText(this, "69 码已设为 $v", Toast.LENGTH_SHORT).show()
                     }
                     4 -> {
@@ -546,6 +593,8 @@ class SingleInboundActivity : AppCompatActivity() {
         if (tray.isEmpty()) { Toast.makeText(this, "托盘号必填（扫描或输入托盘码）", Toast.LENGTH_SHORT).show(); return }
         val date = etDate.text.toString().trim()
         val ean = currentEan69
+        // 保存前按当前框值重比对：人工改对了物料，旧警告自动解除
+        crossCheckEan(ean, if (material.length == 13 && material.startsWith("69")) "" else material)
 
         // 重码防护：同 SN 只保留一条（2026-09-15 用户反馈保存有重码会崩溃）
         val uniq = snList.distinct()
@@ -555,7 +604,7 @@ class SingleInboundActivity : AppCompatActivity() {
                 // 数量 = 本次序列号个数（与单箱页同一套规则）：
                 // WMS 会校验"数量与 SN 是否一致"，不一致就直接拒绝导入。
                 quantity = uniq.size,
-                ean69 = ean,
+                ean69 = ean, model = recognizedModel,
                 trayCode = tray, barcodes = codeCandidates.toList()
             )
         }
@@ -563,8 +612,11 @@ class SingleInboundActivity : AppCompatActivity() {
         DbExecutor.run({
             RecordStore.append(this@SingleInboundActivity, records)
             // 同批同物料只 learn 一次，不逐条重复写
-            records.distinctBy { it.ean69 to it.materialCode }
-                .forEach { lookup69().learn(it.ean69, it.materialCode) }
+            // 不一致警告未解除时不 learn，避免把可能误识别的物料写进对照表污染主数据
+            if (eanMismatchWarning.isBlank()) {
+                records.distinctBy { it.ean69 to it.materialCode }
+                    .forEach { lookup69().learn(it.ean69, it.materialCode, it.model) }
+            }
             records.size
         }) { result ->
             result.onSuccess { saved ->
@@ -583,7 +635,7 @@ class SingleInboundActivity : AppCompatActivity() {
     private fun resetAll() {
         // 托盘号保留（整批沿用），其余清空
         etMaterial.setText(""); etDate.setText("")
-        etSn.setText(""); recognizedEan69 = ""
+        etSn.setText(""); recognizedEan69 = ""; recognizedModel = ""; eanMismatchWarning = ""
         snList.clear(); codeCandidates.clear()
         rebuildSnList(); rebuildCodeCandidates()
         tvStatus.text = ""

@@ -27,6 +27,8 @@ object Barcode69Sync {
         val ean: String,
         val localMaterial: String,
         val remoteMaterial: String,
+        val localModel: String = "",
+        val remoteModel: String = "",
     )
 
     data class SyncResult(
@@ -65,11 +67,11 @@ object Barcode69Sync {
         }
 
         // ① 拉云端全表
-        val remote: Map<String, String> = try {
-            Turso69Client.listAll(baseUrl, token)
-                .mapNotNull { (ean, material, _) ->
-                    val e = ean.trim(); val m = material.trim()
-                    if (e.isNotEmpty() && m.isNotEmpty()) e to m else null
+        val remote: Map<String, Barcode69Lookup.Entry> = try {
+            Turso69Client.listAllEntries(baseUrl, token)
+                .mapNotNull { row ->
+                    val e = row.ean.trim(); val m = row.materialCode.trim()
+                    if (e.isNotEmpty() && m.isNotEmpty()) e to Barcode69Lookup.Entry(m, row.model.trim()) else null
                 }
                 .toMap()
         } catch (t: Throwable) {
@@ -79,33 +81,39 @@ object Barcode69Sync {
 
         // ② 读本地全表
         val local = try {
-            Barcode69Lookup(appContext).allLocal()
+            Barcode69Lookup(appContext).allLocalEntries()
         } catch (t: Throwable) {
             Log.w(TAG, "读本地失败", t)
             return SyncResult(error = "读取本地数据失败：${t.message ?: t.javaClass.simpleName}")
         }
 
         // ③ 比对
-        val toPull = LinkedHashMap<String, String>()
-        val toPush = LinkedHashMap<String, String>()
+        val toPull = LinkedHashMap<String, Barcode69Lookup.Entry>()
+        val toPush = LinkedHashMap<String, Barcode69Lookup.Entry>()
         val conflicts = mutableListOf<Conflict>()
         var same = 0
 
-        for ((ean, remoteMat) in remote) {
-            val localMat = local[ean]
+        for ((ean, remoteEntry) in remote) {
+            val localEntry = local[ean]
             when {
-                localMat == null -> toPull[ean] = remoteMat          // 云端有、本地无 → 拉下来
-                localMat == remoteMat -> same++                       // 一致
-                else -> conflicts += Conflict(ean, localMat, remoteMat) // 冲突 → 只标记
+                localEntry == null -> toPull[ean] = remoteEntry      // 云端有、本地无 → 拉下来
+                localEntry.materialCode == remoteEntry.materialCode -> {
+                    same++
+                    // 物料一致、型号一边缺：补缺的一边，不算冲突
+                    if (localEntry.model.isBlank() && remoteEntry.model.isNotBlank()) toPull[ean] = remoteEntry
+                    if (remoteEntry.model.isBlank() && localEntry.model.isNotBlank()) toPush[ean] = localEntry
+                }
+                else -> conflicts += Conflict(ean, localEntry.materialCode, remoteEntry.materialCode,
+                    localEntry.model, remoteEntry.model)             // 冲突 → 只标记
             }
         }
-        for ((ean, localMat) in local) {
-            if (!remote.containsKey(ean)) toPush[ean] = localMat      // 本地有、云端无 → 传上去
+        for ((ean, localEntry) in local) {
+            if (!remote.containsKey(ean)) toPush[ean] = localEntry   // 本地有、云端无 → 传上去
         }
 
         // ④ 落库：拉下来的只补空位，不覆盖本地已有值
         val pulled = try {
-            Barcode69Lookup(appContext).putIfAbsent(toPull)
+            Barcode69Lookup(appContext).putIfAbsentEntries(toPull)
         } catch (t: Throwable) {
             Log.w(TAG, "写入本地失败", t)
             0
@@ -113,9 +121,9 @@ object Barcode69Sync {
 
         // ⑤ 上传本地新增（逐条，单条失败不影响其余）
         var pushed = 0
-        for ((ean, mat) in toPush) {
+        for ((ean, entry) in toPush) {
             try {
-                if (Turso69Client.upsert(baseUrl, token, ean, mat, null) == null) pushed++   // null = 成功
+                if (Turso69Client.upsert(baseUrl, token, ean, entry.materialCode, null, entry.model) == null) pushed++   // null = 成功
             } catch (t: Throwable) {
                 Log.w(TAG, "上传 $ean 失败", t)
             }
@@ -150,15 +158,15 @@ object Barcode69Sync {
     ): Boolean = try {
         val appContext = context.applicationContext
         if (useRemote) {
-            Barcode69Lookup(appContext).learn(conflict.ean, conflict.remoteMaterial)
+            Barcode69Lookup(appContext).learn(conflict.ean, conflict.remoteMaterial, conflict.remoteModel)
             true
         } else {
             val baseUrl = com.anglesgirl.labelscanner.SettingsActivity.getUrl(appContext)
             val token = com.anglesgirl.labelscanner.SettingsActivity.getToken(appContext)
             if (baseUrl.isBlank() || token.isBlank()) false
             else {
-                Barcode69Lookup(appContext).learn(conflict.ean, conflict.localMaterial)
-                Turso69Client.upsert(baseUrl, token, conflict.ean, conflict.localMaterial, null) == null
+                Barcode69Lookup(appContext).learn(conflict.ean, conflict.localMaterial, conflict.localModel)
+                Turso69Client.upsert(baseUrl, token, conflict.ean, conflict.localMaterial, null, conflict.localModel) == null
             }
         }
     } catch (t: Throwable) {
