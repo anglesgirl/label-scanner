@@ -107,7 +107,7 @@ object TursoCountClient {
             return emptyList<List<String>>() to (first.optJSONObject("error")?.optString("message") ?: "未知错误")
         }
         val rowsJson = first.optJSONObject("response")?.optJSONObject("result")?.optJSONArray("rows")
-            ?: return emptyList<List<String>>() to null
+            ?: return emptyList<List<String>>() to "响应异常：无 rows"
         val rows = mutableListOf<List<String>>()
         for (i in 0 until rowsJson.length()) {
             val rowJson = rowsJson.optJSONArray(i) ?: continue

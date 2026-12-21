@@ -96,6 +96,8 @@ class LiveScanActivity : AppCompatActivity() {
         const val EXTRA_BOX_SECOND_MATERIAL = "extra_box_second_material"
         const val EXTRA_BOX_DATE = "extra_box_date"
         const val EXTRA_BOX_QTY = "extra_box_qty"
+        const val EXTRA_BOX_EAN69 = "extra_box_ean69"
+        const val EXTRA_BOX_MODEL = "extra_box_model"
 
         /** true = 使用 USB UVC 外接摄像头（内窥镜）作为取景源，交互与手机摄像头完全一致。
          *  由设置页「摄像头来源」决定（旧参数 EXTRA_USB_CAMERA 兼容保留）。 */
@@ -1461,7 +1463,9 @@ class LiveScanActivity : AppCompatActivity() {
                 .putExtra(EXTRA_BOX_MATERIAL, s.materialCode)
                 .putExtra(EXTRA_BOX_SECOND_MATERIAL, s.secondMaterialCode)
                 .putExtra(EXTRA_BOX_DATE, s.productionDate)
-                .putExtra(EXTRA_BOX_QTY, s.qty),
+                .putExtra(EXTRA_BOX_QTY, s.qty)
+                .putExtra(EXTRA_BOX_EAN69, s.ean69)
+                .putExtra(EXTRA_BOX_MODEL, s.model),
         )
         finish()
     }

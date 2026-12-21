@@ -145,4 +145,18 @@ class BoxScanClassifierDualTest {
         assertEquals("201051004101", s.materialCode)
         assertEquals("", s.secondMaterialCode)
     }
+
+    @Test
+    fun boxScan_carriesEan69AndModel() {
+        // vc57：整箱直播以前扫到 69 就丢弃、型号不抽，记录挂不上 69/型号。
+        val s = BoxScanClassifier.accumulate(
+            BoxScanState(),
+            listOf("6936358021142", "CA70127P01303342",
+                "201051004101AA06T9", "201051004101AA06TA"),
+            listOf("MODEL", "TL-410X", "QTY. 2 PCS", "SAP. 201051004101"),
+        )
+        assertEquals("6936358021142", s.ean69)
+        assertEquals("TL-410X", s.model)
+        assertEquals("201051004101", s.materialCode)
+    }
 }

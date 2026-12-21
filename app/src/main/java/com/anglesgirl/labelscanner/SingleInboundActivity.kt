@@ -354,10 +354,8 @@ class SingleInboundActivity : AppCompatActivity() {
      */
     private fun toggleMaterialEanView() {
         val cur = etMaterial.text.toString().trim()
-        showingEan69 = !showingEan69
-        findViewById<Button>(R.id.btnToggle69).text = if (showingEan69) "物料" else "69"
-
-        val other: String = if (showingEan69) {
+        val targetEan = !showingEan69
+        val other: String = if (targetEan) {
             val ean = if (cur.length == 13 && cur.startsWith("69")) cur else recognizedEan69
             if (ean.isNotBlank()) {
                 recognizedEan69 = ean
@@ -376,6 +374,15 @@ class SingleInboundActivity : AppCompatActivity() {
                 lookup69().lookup(ean) ?: cur
             } else cur
         }
+        // 查不到另一侧就不翻转状态：否则框里是物料、状态说是 69 视图，保存被误拦/误学。
+        val otherOk = if (targetEan) Regex("^69\\d{11}$").matches(other)
+                      else other.isNotBlank() && !Regex("^69\\d{11}$").matches(other)
+        if (!otherOk) {
+            Toast.makeText(this, "对照表里没有这一项，请手工填写", Toast.LENGTH_SHORT).show()
+            return
+        }
+        showingEan69 = targetEan
+        findViewById<Button>(R.id.btnToggle69).text = if (showingEan69) "物料" else "69"
         etMaterial.setText(if (showingEan69) other else CandidateNormalizer.normalize(other, "material"))
         Toast.makeText(
             this,
@@ -586,8 +593,23 @@ class SingleInboundActivity : AppCompatActivity() {
             if (single.isEmpty()) { Toast.makeText(this, "序列号不能为空", Toast.LENGTH_SHORT).show(); return }
             snList.add(single)
         }
-        val material = etMaterial.text.toString().trim()
+        var material = etMaterial.text.toString().trim()
         if (material.isEmpty()) { Toast.makeText(this, "物料编码为空（识别不到请扫码或手输）", Toast.LENGTH_SHORT).show(); return }
+        // 69 视图下框里是 69 码不是物料：保存前反查真物料，查不到拦截，
+        // 绝不把 69 码存进物料列、更不能 learn(69,69) 污染对照表。
+        if (showingEan69 || Regex("^69\\d{11}$").matches(material)) {
+            val eanInBox = material
+            val hit = lookup69().lookup(eanInBox)
+            if (hit.isNullOrBlank()) {
+                Toast.makeText(this, "框里是 69 码且对照表无对应物料，请切回物料视图填写物料编码", Toast.LENGTH_LONG).show()
+                return
+            }
+            recognizedEan69 = eanInBox
+            material = CandidateNormalizer.normalize(hit, "material")
+            showingEan69 = false
+            findViewById<Button>(R.id.btnToggle69).text = "69"
+            etMaterial.setText(material)
+        }
 
         val tray = etTrayCode.text.toString().trim()
         if (tray.isEmpty()) { Toast.makeText(this, "托盘号必填（扫描或输入托盘码）", Toast.LENGTH_SHORT).show(); return }
@@ -636,6 +658,7 @@ class SingleInboundActivity : AppCompatActivity() {
         // 托盘号保留（整批沿用），其余清空
         etMaterial.setText(""); etDate.setText("")
         etSn.setText(""); recognizedEan69 = ""; recognizedModel = ""; eanMismatchWarning = ""
+        showingEan69 = false; findViewById<Button>(R.id.btnToggle69).text = "69"
         snList.clear(); codeCandidates.clear()
         rebuildSnList(); rebuildCodeCandidates()
         tvStatus.text = ""

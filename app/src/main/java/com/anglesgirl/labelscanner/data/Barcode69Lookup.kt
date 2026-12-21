@@ -166,6 +166,9 @@ class Barcode69Lookup(context: Context) {
     fun learn(ean69: String, materialCode: String, model: String = "") {
         val ean = ean69.trim(); val material = materialCode.trim()
         if (ean.isEmpty() || material.isEmpty()) return
+        // 防污染：69 视图下直接保存会 learn(69,69) 覆盖正确映射；物料本身是
+        // 13 位 69 码也不是真物料，一律不学（记录保存入口另有拦截+反查）。
+        if (ean == material || Regex("^69\\d{11}$").matches(material)) return
         ensureImported()
         // 型号没识别到时保留对照表里已有的，不被空值冲掉
         val keepModel = model.trim().ifEmpty { lookupEntry(ean)?.model ?: "" }
@@ -195,6 +198,16 @@ class Barcode69Lookup(context: Context) {
             synchronized(backupLock) { backupScheduled = false }
             try { writeExternal(readMap()) } catch (_: Exception) { }
         }
+    }
+
+    /** 删除一条映射（本地）。云端删除由调用方先做成功再调这里，双删防同步复活。 */
+    fun delete(ean69: String): Boolean {
+        val ean = ean69.trim(); if (ean.isEmpty()) return false
+        ensureImported()
+        val n = LocalDatabase.get(appContext).writableDatabase
+            .delete("barcode69_lookup", "ean69 = ?", arrayOf(ean))
+        if (n > 0) scheduleExternalBackup()   // 备份里也去掉，防换机导入复活
+        return n > 0
     }
 
     fun size(): Int {

@@ -93,28 +93,33 @@ object Turso69Client {
         else first.optJSONObject("error")?.optString("message") ?: "未知错误"
     }
 
-    /** 查询全部映射（管理端列表用）：返回 (ean, materialCode, materialName) 列表 */
-    fun listAll(baseUrl: String, token: String): List<Triple<String, String, String>> =
-        listAllEntries(baseUrl, token).map { Triple(it.ean, it.materialCode, it.name) }
-
-    /** 查询全部映射带型号；云端无 model 列时回落三列查询（型号为空）。 */
-    fun listAllEntries(baseUrl: String, token: String): List<Row> {
+    /**
+     * 查询全部映射带型号。返回 (行, 错误)：**拉取失败必须带错误返回，绝不能
+     * 抹成空表**——同步层会把空远程当真空表，把本地全量推上去覆盖云端冲突行。
+     * 仅当四列查询明确报无 model 列（旧库）时才回落三列查询。
+     */
+    fun listAllEntries(baseUrl: String, token: String): Pair<List<Row>, String?> {
         ensureModelColumn(baseUrl, token)
-        queryRows(baseUrl, token,
-            "SELECT ean, material_code, material_name, model FROM ean69_lookup ORDER BY ean")?.let { return it }
+        val (rows, err) = queryRows(baseUrl, token,
+            "SELECT ean, material_code, material_name, model FROM ean69_lookup ORDER BY ean")
+        if (err == null) return rows to null
+        if (!err.contains("no such column", ignoreCase = true)) return emptyList<Row>() to err
         return queryRows(baseUrl, token,
-            "SELECT ean, material_code, material_name FROM ean69_lookup ORDER BY ean") ?: emptyList()
+            "SELECT ean, material_code, material_name FROM ean69_lookup ORDER BY ean")
     }
 
-    private fun queryRows(baseUrl: String, token: String, sql: String): List<Row>? {
+    private fun queryRows(baseUrl: String, token: String, sql: String): Pair<List<Row>, String?> {
         val body = JSONObject().put("requests", JSONArray().put(
             JSONObject().put("type", "execute").put("stmt", JSONObject().put("sql", sql))
         ))
-        val resp = post(baseUrl, token, body) ?: return null
-        val first = resp.optJSONArray("results")?.optJSONObject(0) ?: return null
-        if (first.optString("type") != "ok") return null
+        val resp = post(baseUrl, token, body) ?: return emptyList<Row>() to "请求失败"
+        val first = resp.optJSONArray("results")?.optJSONObject(0)
+            ?: return emptyList<Row>() to "响应异常: ${resp.optString("error")}"
+        if (first.optString("type") != "ok") {
+            return emptyList<Row>() to (first.optJSONObject("error")?.optString("message") ?: "未知错误")
+        }
         val rows = first.optJSONObject("response")?.optJSONObject("result")?.optJSONArray("rows")
-            ?: return null
+            ?: return emptyList<Row>() to "响应异常：无 rows"
         return buildList {
             for (i in 0 until rows.length()) {
                 val row = rows.optJSONArray(i) ?: continue
@@ -126,7 +131,7 @@ object Turso69Client {
                     add(Row(ean, code, name, model))
                 }
             }
-        }
+        } to null
     }
 
     /** 删除一条映射：成功返回 null，失败返回错误信息 */

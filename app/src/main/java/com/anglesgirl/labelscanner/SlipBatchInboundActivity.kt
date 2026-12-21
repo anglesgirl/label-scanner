@@ -313,7 +313,7 @@ class SlipBatchInboundActivity : AppCompatActivity() {
                         this@SlipBatchInboundActivity,
                         LedgerStore.TYPE_IN, mat, qty!!, location, "",
                     )
-                    ok.add(Triple(mat, qty, mv.balanceAfter))
+                    ok.add(Triple(mv.materialCode, qty, mv.balanceAfter))
                 } catch (e: Exception) {
                     failed.add(mat to (e.message ?: "失败"))
                 }

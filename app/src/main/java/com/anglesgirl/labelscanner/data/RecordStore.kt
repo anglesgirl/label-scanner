@@ -235,6 +235,19 @@ object RecordStore {
             // （如 "SN123 " 与 "SN123" 判为不同码 → insertOrThrow 冲突崩溃）
             newRecords.distinctBy { it.serialNumber.trim() }.forEach { record ->
                 val values = values(record)
+                // 重扫没识别到的可选字段是空串，不等于删除意图：从 UPDATE 里摘掉，
+                // 保留已存值（69/型号/箱号/日期/单号等），防整行覆盖冲空。
+                // insert 路径列有 DEFAULT ''，摘掉不影响新行。
+                if (record.ean69.isBlank()) {
+                    values.remove("ean69"); values.remove("material_from_ean69")
+                }
+                if (record.model.isBlank()) values.remove("model")
+                if (record.secondMaterialCode.isBlank()) values.remove("second_material_code")
+                if (record.boxCode.isBlank()) values.remove("box_code")
+                if (record.productionDate.isBlank()) values.remove("production_date")
+                if (record.color.isBlank()) values.remove("color")
+                if (record.tonerModel.isBlank()) values.remove("toner_model")
+                if (record.slipNo.isBlank()) values.remove("slip_no")
                 val serial = record.serialNumber.trim()
                 if (serial.isBlank()) return@forEach
                 val updated = database.update(

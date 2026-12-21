@@ -29,6 +29,10 @@ data class BoxScanState(
     val qty: Int = 0,
     val boxCode: String = "",
     val productionDate: String = "",
+    /** 条码扫到的 69 码（首个 EAN13）；以前扫到就丢弃，整箱记录挂不上 69。 */
+    val ean69: String = "",
+    /** OCR MODEL/型号行抽到的型号（保守抽取，抽不到留空靠对照表补）。 */
+    val model: String = "",
     val serialNumbers: List<String> = emptyList(),
     val allCodes: List<String> = emptyList(),
     /** 箱号是否由单台机器规则（箱号 = 序列号）推得，见 accumulate。 */
@@ -49,6 +53,8 @@ object BoxScanClassifier {
     private val PO_LINE = Regex("(?i)(?:\\b[PS][O0]\\s*#|采购订单|订单号)")
     /** 箱号：16 位纯数字（如 1110054025000029，条码常带 -9 后缀，先剥掉再认）。 */
     private val BOX16 = Regex("^(\\d{16})(?:-\\d+)?$")
+    /** 型号行：MODEL CPJ3000 / 型号：TL-410X（保守：只认带字段名的行）。 */
+    private val MODEL_LINE = Regex("(?i)(?:MODEL|型号)\\s*[:：]?\\s*([A-Za-z0-9][A-Za-z0-9\\-]{2,})")
 
     /**
      * 11/12 位末尾 01（本厂标准料号）优先于 10 位；10 位订单号常被误认成物料。
@@ -143,6 +149,7 @@ object BoxScanClassifier {
         var date = state.productionDate
         // 跨帧累计的印制 SAP（OCR “SAP.” 行后面，双码判定的另一半）。
         var sapLabeled = state.sapLabeledMaterial
+        var model = state.model
 
         // OCR 行：定物料 / QTY / 日期（先到先得）。
         // 物料只认两种：整行纯数字，或 "SAP" 后跟的数字 —— SN 条码下方的人读数
@@ -153,6 +160,7 @@ object BoxScanClassifier {
             qty = parseQty(ocrLines.map { it.trim() }.filter { it.isNotEmpty() })
         }
         var pendingPoLine = false
+        var pendingModelLine = false
         for (i in ocrLines.indices) {
             val line = ocrLines[i].trim()
             if (line.isEmpty()) continue
@@ -165,6 +173,14 @@ object BoxScanClassifier {
             if (pendingPoLine) {
                 pendingPoLine = false
                 if (SAP_NUM.matches(line)) continue
+            }
+            if (model.isEmpty()) {
+                MODEL_LINE.find(line)?.groupValues?.get(1)?.let { model = it }
+                // 字段名与值分行（"MODEL" 一行、"CPJ3000" 下一行）：下一行像型号就取。
+                if (model.isEmpty() && pendingModelLine &&
+                    Regex("^[A-Za-z0-9][A-Za-z0-9\\-]{2,}$").matches(line) &&
+                    line.any { it.isLetter() }) model = line
+                pendingModelLine = line.equals("MODEL", true) || line == "型号"
             }
             if (SAP_NUM.matches(line)) material = preferMaterial(material, line)
             else SAP_LABELED.find(line)?.groupValues?.get(1)?.let {
@@ -305,6 +321,8 @@ object BoxScanClassifier {
         }
 
         return BoxScanState(
+            ean69 = state.ean69.ifEmpty { codes.firstOrNull { EAN13.matches(it) } ?: "" },
+            model = model,
             materialCode = material,
             secondMaterialCode = secondMaterial,
             sapLabeledMaterial = sapLabeled,

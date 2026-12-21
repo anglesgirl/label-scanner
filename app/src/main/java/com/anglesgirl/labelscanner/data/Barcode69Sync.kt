@@ -67,8 +67,14 @@ object Barcode69Sync {
         }
 
         // ① 拉云端全表
+        val (remoteRows, pullErr) = Turso69Client.listAllEntries(baseUrl, token)
+        if (pullErr != null) {
+            // 拉取失败绝不当空表：否则本地全量推云端，冲突行被本地值覆盖。
+            Log.w(TAG, "拉取云端失败：$pullErr")
+            return SyncResult(error = "拉取云端失败：$pullErr")
+        }
         val remote: Map<String, Barcode69Lookup.Entry> = try {
-            Turso69Client.listAllEntries(baseUrl, token)
+            remoteRows
                 .mapNotNull { row ->
                     val e = row.ean.trim(); val m = row.materialCode.trim()
                     if (e.isNotEmpty() && m.isNotEmpty()) e to Barcode69Lookup.Entry(m, row.model.trim()) else null

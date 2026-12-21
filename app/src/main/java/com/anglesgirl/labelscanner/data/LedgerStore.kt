@@ -107,6 +107,23 @@ object LedgerStore {
 
     // ---------------- 本地登记（事务） ----------------
 
+    /** 69 码 → 物料（本地对照表 → 远程反查并 learn）；非 69 做 10 位补 01 规范化。 */
+    private fun resolveMaterialForLedger(context: Context, raw: String): String {
+        val code = raw.trim()
+        if (!Regex("^69\\d{11}$").matches(code)) return LabelParser.normalizeMaterial(code)
+        Barcode69Lookup(context).lookup(code)?.let { return LabelParser.normalizeMaterial(it) }
+        val url = SettingsActivity.getUrl(context)
+        val token = SettingsActivity.getToken(context)
+        if (url.isNotEmpty() && token.isNotEmpty()) {
+            val hit = try { Turso69Client.lookup(code, url, token) } catch (_: Exception) { null }
+            if (hit != null) {
+                try { Barcode69Lookup(context).learn(code, hit.first) } catch (_: Exception) { }
+                return LabelParser.normalizeMaterial(hit.first)
+            }
+        }
+        throw IllegalArgumentException("69码 $code 未建物料对照，请填物料编码")
+    }
+
     /**
      * 本地登记一笔出入库，只动本地库，不联网。
      * 校验失败抛 IllegalArgumentException，文案可直接展示给用户。
@@ -120,7 +137,9 @@ object LedgerStore {
         location: String,
         trayCode: String,
     ): TursoLedgerClient.MovementRow {
-        val material = materialCode.trim()
+        // 入账口统一转换：填/扫到 69 码先反查物料，绝不以 69 原文入账
+        // （否则同一物料拆成 69/物料两本结存）。查不到拦截报错。
+        val material = resolveMaterialForLedger(context, materialCode)
         val loc = location.trim()
         val tray = trayCode.trim()
         if (material.isEmpty()) throw IllegalArgumentException("请填写物料编码")

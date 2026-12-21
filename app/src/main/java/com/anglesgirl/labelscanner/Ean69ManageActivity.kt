@@ -128,10 +128,14 @@ class Ean69ManageActivity : AppCompatActivity() {
         val url = SettingsActivity.getUrl(this)
         val token = SettingsActivity.getToken(this)
         executor.execute {
-            val list = Turso69Client.listAllEntries(url, token)
+            val (list, err) = Turso69Client.listAllEntries(url, token)
             runOnUiThread {
-                rebuild(list)
-                tvStatus.text = "共 ${list.size} 条映射（云端）"
+                if (err != null) {
+                    tvStatus.text = "❌ 加载云端映射失败：$err"
+                } else {
+                    rebuild(list)
+                    tvStatus.text = "共 ${list.size} 条映射（云端）"
+                }
             }
         }
     }
@@ -164,7 +168,7 @@ class Ean69ManageActivity : AppCompatActivity() {
     private fun confirmDelete(ean: String) {
         AlertDialog.Builder(this)
             .setTitle("删除映射")
-            .setMessage("确定删除 $ean 的反查映射？\n（手机本地已缓存的映射不受影响）")
+            .setMessage("确定删除 $ean 的反查映射？\n（云端和手机本地一并删除）")
             .setPositiveButton("删除") { _, _ -> deleteEntry(ean) }
             .setNegativeButton("取消", null)
             .show()
@@ -175,6 +179,8 @@ class Ean69ManageActivity : AppCompatActivity() {
         val token = SettingsActivity.getToken(this)
         executor.execute {
             val err = Turso69Client.delete(url, token, ean)
+            // 双删：云端删成功后本地也删，否则下次同步把本地残留当新增推回云端复活。
+            if (err == null) Barcode69Lookup(this).delete(ean)
             runOnUiThread {
                 if (err == null) {
                     Toast.makeText(this, "已删除 $ean", Toast.LENGTH_SHORT).show()

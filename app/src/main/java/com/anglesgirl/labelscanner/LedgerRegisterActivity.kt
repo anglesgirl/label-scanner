@@ -305,6 +305,7 @@ class LedgerRegisterActivity : AppCompatActivity() {
             result.onSuccess { movement ->
                 LocationPrefs.set(this@LedgerRegisterActivity, location)
                 TrayPrefs.set(this@LedgerRegisterActivity, tray)
+                etMaterial.setText(movement.materialCode)   // 69 转换后让用户看见真物料
                 tvBalance.text = "当前结存：${movement.balanceAfter}"
                 tvStatus.text = if (moveType == LedgerStore.TYPE_IN) {
                     "✅ 入库成功 +$quantity，当前结存 ${movement.balanceAfter}"
@@ -315,7 +316,7 @@ class LedgerRegisterActivity : AppCompatActivity() {
                 etQuantity.requestFocus()
                 // 登记完后台把增量推到远程；失败留脏标记，台账页同步再推。
                 DbExecutor.run({
-                    val stock = LedgerStore.findLocalStocksByMaterial(this@LedgerRegisterActivity, material)
+                    val stock = LedgerStore.findLocalStocksByMaterial(this@LedgerRegisterActivity, movement.materialCode)
                         .firstOrNull { it.location == location && it.trayCode == tray }
                     if (stock != null) {
                         LedgerStore.pushDelta(this@LedgerRegisterActivity, stock, movement)

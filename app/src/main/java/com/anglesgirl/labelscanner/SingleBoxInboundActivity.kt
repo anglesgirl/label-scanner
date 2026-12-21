@@ -110,13 +110,25 @@ class SingleBoxInboundActivity : AppCompatActivity() {
         val secondMaterial = data.getStringExtra(LiveScanActivity.EXTRA_BOX_SECOND_MATERIAL).orEmpty()
         val date = data.getStringExtra(LiveScanActivity.EXTRA_BOX_DATE).orEmpty()
         val qty = data.getIntExtra(LiveScanActivity.EXTRA_BOX_QTY, 0)
-        if (material.isNotBlank()) etMaterial.setText(material)
-        if (secondMaterial.isNotBlank()) {
-            llSecondMaterial.visibility = android.view.View.VISIBLE
-            etSecondMaterial.setText(secondMaterial)
+        val ean69 = data.getStringExtra(LiveScanActivity.EXTRA_BOX_EAN69).orEmpty()
+        val model = data.getStringExtra(LiveScanActivity.EXTRA_BOX_MODEL).orEmpty()
+        // 新箱先清上一箱全部残留（69/型号/警告/视图/候选），字段无条件赋值：
+        // 否则 B 箱会挂上 A 箱的 69/型号，保存 learn 把 A 的映射改成 B 的物料。
+        recognizedEan69 = ""; recognizedModel = model; eanMismatchWarning = ""
+        lastKnownEan69 = ""; lastKnownMaterial = ""; materialFromEan69 = false
+        showingEan69 = false; findViewById<Button>(R.id.btnToggle69).text = "69"
+        codeCandidates.clear(); codeCandidateSources.clear(); rebuildCodeCandidates()
+        etMaterial.setText(material)
+        etSecondMaterial.setText(secondMaterial)
+        llSecondMaterial.visibility =
+            if (secondMaterial.isNotBlank()) android.view.View.VISIBLE else android.view.View.GONE
+        etBox.setText(boxCode)
+        etDate.setText(date)
+        // 带回的 69/型号与物料互查：补另一侧、不一致警告（警告时保存不 learn）。
+        crossFillMaterialEan(material, ean69)
+        if (material.isBlank() && lastKnownMaterial.isNotBlank()) {
+            etMaterial.setText(lastKnownMaterial); materialFromEan69 = true
         }
-        if (boxCode.isNotBlank()) etBox.setText(boxCode)
-        if (date.isNotBlank()) etDate.setText(date)
         // 整箱扫描返回的是这一箱的完整 SN 集，直接替换（旧 SN 属于上一箱，混着会错）。
         snList.clear()
         snFromOcr.clear()
@@ -128,7 +140,10 @@ class SingleBoxInboundActivity : AppCompatActivity() {
             "⚠️ 整箱未扫满：${sns.size} 个序列号$qtyPart，还差 ${qty - sns.size} 个，可再扫整箱或逐个补扫"
         else "✅ 整箱扫完：${sns.size} 个序列号$qtyPart"
         tvBoxStatus.text = head +
-            (if (boxCode.isNotBlank()) "，箱号 $boxCode" else "，箱号未识别")
+            (if (boxCode.isNotBlank()) "，箱号 $boxCode" else "，箱号未识别") +
+            (if (recognizedEan69.isNotBlank()) "\n69码：$recognizedEan69" +
+                if (recognizedModel.isNotBlank()) " · 型号：$recognizedModel" else "" else "") +
+            (if (eanMismatchWarning.isNotBlank()) "\n$eanMismatchWarning" else "")
     }
 
     private fun onScannedCode(code: String) {
@@ -405,7 +420,23 @@ class SingleBoxInboundActivity : AppCompatActivity() {
 
     /** 保存：每个 SN 展开为一条记录（共享物料/LPN/日期/型号），去重后追加 */
     private fun saveBox() {
-        val material = etMaterial.text.toString().trim()
+        var material = etMaterial.text.toString().trim()
+        // 69 视图下框里是 69 码：反查真物料，查不到拦截（防物料=69、learn(69,69)）。
+        if (showingEan69 || Regex("^69\\d{11}$").matches(material)) {
+            val hit = lookup69().lookup(material)
+            if (hit.isNullOrBlank()) {
+                Toast.makeText(this, "框里是 69 码且对照表无对应物料，请切回物料视图填写物料编码", Toast.LENGTH_LONG).show()
+                return
+            }
+            recognizedEan69 = material
+            lastKnownEan69 = material
+            material = CandidateNormalizer.normalize(hit, "material")
+            lastKnownMaterial = material
+            showingEan69 = false
+            findViewById<Button>(R.id.btnToggle69).text = "69"
+            etMaterial.setText(material)
+            crossFillMaterialEan(material, recognizedEan69)
+        }
         val secondMaterial = etSecondMaterial.text.toString().trim()
         val box = etBox.text.toString().trim()
         val date = etDate.text.toString().trim()
@@ -486,6 +517,9 @@ class SingleBoxInboundActivity : AppCompatActivity() {
         recognizedModel = ""
         eanMismatchWarning = ""
         materialFromEan69 = false
+        lastKnownEan69 = ""; lastKnownMaterial = ""
+        showingEan69 = false; findViewById<Button>(R.id.btnToggle69).text = "69"
+        codeCandidateSources.clear()
         rebuildSnList()
         rebuildCodeCandidates()
         updateStatus()
@@ -585,11 +619,9 @@ class SingleBoxInboundActivity : AppCompatActivity() {
      */
     private fun toggleMaterialEanView() {
         val cur = etMaterial.text.toString().trim()
-        showingEan69 = !showingEan69
-        findViewById<Button>(R.id.btnToggle69).text = if (showingEan69) "物料" else "69"
         if (cur.isEmpty()) return
-
-        val other = if (showingEan69) {
+        val targetEan = !showingEan69
+        val other = if (targetEan) {
             lookup69().lookupByMaterial(cur) ?: lastKnownEan69.takeIf { it.isNotBlank() }
         } else {
             lookup69().lookup(cur) ?: lastKnownMaterial.takeIf { it.isNotBlank() }
@@ -598,6 +630,10 @@ class SingleBoxInboundActivity : AppCompatActivity() {
             Toast.makeText(this, "对照表里没有这一项，请手工填写", Toast.LENGTH_SHORT).show()
             return
         }
+        // 成功才翻转；切走前把当前侧存好，切回来不靠过期残留。
+        if (targetEan) lastKnownMaterial = cur else lastKnownEan69 = cur
+        showingEan69 = targetEan
+        findViewById<Button>(R.id.btnToggle69).text = if (showingEan69) "物料" else "69"
         val display = if (showingEan69) other else CandidateNormalizer.normalize(other, "material")
         etMaterial.setText(display)
         if (showingEan69) lastKnownEan69 = display else lastKnownMaterial = display
