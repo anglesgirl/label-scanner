@@ -232,7 +232,14 @@ object BoxScanClassifier {
         // （201051004101AA06xx），≥2 个 SN 共享同一 12 位纯数字前缀时，
         // 该前缀就是 SAP，优先级最高——压过先到的 PO 条码/裸行值。
         // PO 与 SAP 同为 12 位末尾 01 时 preferMaterial 分不清，只有 SN 前缀能分。
-        val snPrefix = mixed.filter { it.length > 12 && it.take(12).all { ch -> ch.isDigit() } }
+        // 两道守卫缺一不可（2026-12-22 真机：SN 111032840300334 纯数字 15 位，
+        // 前 12 位 111032840300 尾 00 被当物料填进框）：① SN 必须含字母
+        // （与 BoxParser/LabelParser 同规则，纯数字长码的前缀只是流水段）；
+        // ② 前缀必须末尾 01（标准料号 10 位补 01，尾数不对就不是物料）。
+        val snPrefix = mixed.filter {
+            it.length > 12 && it.take(12).all { ch -> ch.isDigit() } &&
+                it.take(12).endsWith("01") && it.any { ch -> ch.isLetter() }
+        }
             .groupBy { it.take(12) }.entries.maxByOrNull { it.value.size }
             ?.takeIf { it.value.size >= 2 }?.key
         if (snPrefix != null) {

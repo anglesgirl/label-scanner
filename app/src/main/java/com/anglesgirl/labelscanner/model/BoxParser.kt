@@ -267,7 +267,7 @@ object BoxParser {
         if (material.isEmpty()) {
             for (code in barcodes) {
                 val c = code.trim()
-                if (c.length > 12 && c.take(12).all { it.isDigit() } && c.any { it.isLetter() }) {
+                if (c.length > 12 && c.take(12).all { it.isDigit() } && c.take(12).endsWith("01") && c.any { it.isLetter() }) {
                     material = c.take(12)
                     break
                 }
@@ -556,7 +556,7 @@ object BoxParser {
         // 条码候选不是它 → 那是 PO 号，不成立双码。奔图双码标签 SN 是 VA 型、
         // 无数字前缀，不受影响。
         val snPrefix = barcodes.map { it.trim() }
-            .filter { it.length > 12 && it.take(12).all { ch -> ch.isDigit() } && it.any { ch -> ch.isLetter() } }
+            .filter { it.length > 12 && it.take(12).all { ch -> ch.isDigit() } && it.take(12).endsWith("01") && it.any { ch -> ch.isLetter() } }
             .groupBy { it.take(12) }.entries.maxByOrNull { it.value.size }
             ?.takeIf { it.value.size >= 2 }?.key
         if (snPrefix != null) {

@@ -159,4 +159,24 @@ class BoxScanClassifierDualTest {
         assertEquals("TL-410X", s.model)
         assertEquals("201051004101", s.materialCode)
     }
+
+    @Test
+    fun pureNumericSn_prefixNotMaterial() {
+        // 2026-12-22 真机：SN 纯数字 15 位（111032840300334…），前 12 位
+        // 111032840300 尾 00 被 SN 前缀规则当物料填进框。纯数字 SN 不作
+        // 前缀佐证、尾数非 01 也不作物料；物料留空等真料号扫到，SN/箱号照常。
+        val s = BoxScanClassifier.accumulate(
+            BoxScanState(),
+            listOf(
+                "1110328403000063",
+                "111032840300334", "111032840300335", "111032840300339",
+                "111032840300340", "111032840300341", "111032840300342",
+            ),
+            listOf("QTY. 6 PCS", "2026.12.01"),
+        )
+        assertEquals("", s.materialCode)
+        assertEquals("1110328403000063", s.boxCode)
+        assertEquals(6, s.serialNumbers.size)
+        assertEquals("20261201", s.productionDate)
+    }
 }

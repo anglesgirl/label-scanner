@@ -175,7 +175,7 @@ object LabelParser {
         if (result.materialCode.isEmpty()) {
             for (code in barcodes) {
                 val c = code.trim()
-                if (c.length > 12 && c.take(12).all { it.isDigit() } && c.any { it.isLetter() }) {
+                if (c.length > 12 && c.take(12).all { it.isDigit() } && c.take(12).endsWith("01") && c.any { it.isLetter() }) {
                     result.materialCode = c.take(12)
                     break
                 }
@@ -240,7 +240,7 @@ object LabelParser {
         // SN 前缀佐证：≥2 个 SN 共享同一 12 位纯数字前缀时该前缀就是 SAP，
         // 压过先到的 PO 条码/OCR 裸行值（与 BoxParser/BoxScanClassifier 同规则）。
         val snPrefix = barcodes.map { it.trim() }
-            .filter { it.length > 12 && it.take(12).all { ch -> ch.isDigit() } && it.any { ch -> ch.isLetter() } }
+            .filter { it.length > 12 && it.take(12).all { ch -> ch.isDigit() } && it.take(12).endsWith("01") && it.any { ch -> ch.isLetter() } }
             .groupBy { it.take(12) }.entries.maxByOrNull { it.value.size }
             ?.takeIf { it.value.size >= 2 }?.key
         if (snPrefix != null && result.materialCode != snPrefix) {
