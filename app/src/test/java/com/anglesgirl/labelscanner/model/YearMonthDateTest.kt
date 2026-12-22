@@ -49,6 +49,16 @@ class YearMonthDateTest {
     }
 
     @Test
+    fun qtyNinePcsParsesFirstOcrRound() {
+        // 2026-12-22 真机 9 PCS 数量识别很久：解析本身一轮就该定，
+        // 慢在 OCR 节流/被解码线程饿死（LiveScanActivity 已改 400ms+门外跑）。
+        for (line in listOf("QTY. 9 PCS", "9 PCS", "数量 9", "数量:9 PCS", "QTY 9")) {
+            val s = BoxScanClassifier.accumulate(BoxScanState(), emptyList(), listOf(line))
+            assertEquals(line, 9, s.qty)
+        }
+    }
+
+    @Test
     fun fakeCandidateFirstDoesNotBlockRealDate() {
         // 行内先出现假年月（年份不合理），后面的真年月仍要取到。
         assertEquals("20261201", LabelParser.extractDateInline("1234-56 2026-12"))

@@ -196,7 +196,9 @@ class LiveScanActivity : AppCompatActivity() {
         )
     }
     private val boxMlkitBusy = java.util.concurrent.atomic.AtomicBoolean(false)
-    /** 整箱直播 OCR 节流：每 2 秒最多跑一次（QTY/SAP/日期靠它，条码没有这些信息）。 */
+    /** 整箱直播 OCR 节流：每 400ms 最多跑一次（QTY/SAP/日期靠它，条码没有这些信息）。
+     *  原 2 秒一轮且挂在 zxing 解码线程里，整箱分块解码一帧数秒，OCR 被饿死，
+     *  9 PCS 要等很久才定（2026-12-22 真机）；三次判定理论上 1 秒出头就该定。 */
     private var boxLastOcrAt = 0L
     private val boxOcrBusy = java.util.concurrent.atomic.AtomicBoolean(false)
 
@@ -973,6 +975,9 @@ class LiveScanActivity : AppCompatActivity() {
         // 整箱直播：ML Kit 并行引擎与 zxing 同时跑（独立 busy，互不阻塞），
         // 结果并入同一累计。放在 zxing busy 门之前，zxing 忙时 ML Kit 照跑。
         if (boxScanMode) maybeRunBoxMlkit(bmp, rotationDegrees, cameraGeneration)
+        // 整箱 OCR 同样放在 zxing busy 门之前：分块解码一帧数秒，挂在解码线程里
+        // OCR 轮次被饿死，QTY 迟迟不定（2026-12-22 真机 9 PCS 等很久）。
+        if (boxScanMode) maybeRunBoxOcr(bmp, cameraGeneration)
         // 帧调度：**每帧都尝试**（busy 时自然跳过当前帧）。原来集成码困难模式每 2 帧
         // 才跑一次、又是 3x 放大慢解码，用户体感"扫很久"；配合渐进解码（1x→2x→3x）
         // 常见情况毫秒级命中，等于把帧率翻倍又让单帧变快。
@@ -984,9 +989,6 @@ class LiveScanActivity : AppCompatActivity() {
         zxingPool.execute {
             try {
                 if (generation != cameraGeneration) return@execute
-                // 整箱直播：节流 OCR（QTY/SAP/日期只有印字里有，条码给不出），
-                // 与条码解码并行跑，不阻塞、不暂停预览。
-                if (boxScanMode) maybeRunBoxOcr(bmp, generation)
                 // 放大倍数按模式区分（见 ZxingDecoder.decode 的注释）：
                 // 普通模式用 1x —— 分析帧已是 1920×1080，一维条码像素充足；放大 3x
                 // 到 5760×3240 会让单次解码 1~3 秒（实测"要举很久"就是这个原因），
@@ -1471,24 +1473,39 @@ class LiveScanActivity : AppCompatActivity() {
     }
 
     /**
-     * 整箱直播的节流 OCR：最多每 2 秒跑一次，读 QTY / SAP / 日期。
+     * 整箱直播的节流 OCR：最多每 400ms 跑一次，读 QTY / SAP / 日期。
+     * QTY/物料/日期/型号都定下后停跑，把 CPU 让给条码分块解码。
      * 与 runOcrFallback 的区别：那条是"无码才跑"的兜底；这里有码也要跑，
      * 因为 QTY/SAP/日期只在印字里，不在条码里。结果直接并入累计状态，
      * 不经过 onCodesCollected（OCR 行不是条码，不能进条码集合）。
      * 旋转处理与现有 OCR 兜底一致（InputImage 传 0）。
      */
     private fun maybeRunBoxOcr(bmp: Bitmap, generation: Int) {
+        val s = boxState
+        if (s.qty > 0 && s.materialCode.isNotEmpty() &&
+            s.productionDate.isNotEmpty() && s.model.isNotEmpty()
+        ) return
         val now = android.os.SystemClock.elapsedRealtime()
-        if (now - boxLastOcrAt < 2000L) return
+        if (now - boxLastOcrAt < 400L) return
         if (!boxOcrBusy.compareAndSet(false, true)) return
         boxLastOcrAt = now
         val ocrBmp = runCatching {
             val copy = bmp.copy(bmp.config ?: Bitmap.Config.ARGB_8888, false)
-            if (smallLabelMode) {
-                com.anglesgirl.labelscanner.camera.ImageEnhance.upscale2x(copy).also {
-                    if (it !== copy && !copy.isRecycled) copy.recycle()
+            when {
+                smallLabelMode ->
+                    com.anglesgirl.labelscanner.camera.ImageEnhance.upscale2x(copy).also {
+                        if (it !== copy && !copy.isRecycled) copy.recycle()
+                    }
+                // 分析帧 4K 直接 OCR 又慢又费电；印字（QTY/SAP/日期）字大，
+                // 缩到 1920 宽足够，一轮快很多，三次判定约 1 秒出头。
+                copy.width > 1920 -> {
+                    val h = (copy.height * 1920f / copy.width).toInt().coerceAtLeast(1)
+                    Bitmap.createScaledBitmap(copy, 1920, h, true).also {
+                        if (it !== copy && !copy.isRecycled) copy.recycle()
+                    }
                 }
-            } else copy
+                else -> copy
+            }
         }.getOrNull()
         if (ocrBmp == null) {
             boxOcrBusy.set(false)

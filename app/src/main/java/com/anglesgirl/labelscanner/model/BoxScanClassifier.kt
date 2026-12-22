@@ -113,6 +113,12 @@ object BoxScanClassifier {
             val v = QTY_INLINE.find(line)?.groupValues?.get(1)?.toIntOrNull()
             if (v != null && v in 1..999) return v
         }
+        // 中文数量行：「数量 9」「数量:9 PCS」「数量 9 件」。
+        for (line in lines) {
+            val v = Regex("数量\\s*[:：]?\\s*(\\d{1,3})(?:\\s*(?:PCS|PC5|PC|EA|件|个))?(?![0-9A-Za-z])", RegexOption.IGNORE_CASE)
+                .find(line)?.groupValues?.get(1)?.toIntOrNull()
+            if (v != null && v in 1..999) return v
+        }
         val hasLabel = lines.any { it.contains("QTY", ignoreCase = true) }
         if (hasLabel) {
             for (line in lines) {
