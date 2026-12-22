@@ -216,6 +216,48 @@ class LiveScanActivity : AppCompatActivity() {
     private var boardState = com.anglesgirl.labelscanner.model.BoardScanState()
     /** 整板 zxing 帧计数：分块解码抽稀用（见 analyzeBitmap 整板分支）。 */
     private var boardZxingFrame = 0
+    /**
+     * 整板新 SN 识别窗口队列（2026-12-22 用户逻辑：扫到新序列号时就开始
+     * 识别它的物料编码和日期）。新 SN 入画即入队：OCR 绕过节流立即跑，
+     * 且优先裁该台周围区域 OCR（小区域印字像素占比大、轮次快），该台
+     * 物料+日期齐了或窗口过期（6 秒）出队，轮到下一台。坐标为归一化
+     * 中心（zxing 帧系，与 OCR 帧同系；ML Kit 坐标系不同只触发立即
+     * OCR 不设裁剪焦点）。
+     */
+    private data class BoardFocus(val sn: String, val nx: Float, val ny: Float, val at: Long)
+    private val boardFocusQueue = mutableListOf<BoardFocus>()
+
+    /** 条码帧入累计前调用（主线程）：发现新 SN → 开识别窗口 + OCR 立即跑。 */
+    private fun noteBoardNewSns(
+        positioned: List<com.anglesgirl.labelscanner.model.PositionedValue>,
+        fw: Int, fh: Int, withFocus: Boolean,
+    ) {
+        val known = boardState.units.map { it.sn }.toSet()
+        val now = android.os.SystemClock.elapsedRealtime()
+        var added = false
+        for (p in positioned) {
+            val v = p.value.trim()
+            val sn = when {
+                v.contains("||") ->
+                    com.anglesgirl.labelscanner.model.LabelParser.parseSapCode(v).serialNumber
+                else -> com.anglesgirl.labelscanner.model.LabelParser.classify(v)
+                    ?.takeIf { it.first == "sn" }?.second ?: ""
+            }
+            if (sn.isBlank() || sn in known) continue
+            if (withFocus && synchronized(boardFocusQueue) { boardFocusQueue.none { it.sn == sn } }) {
+                synchronized(boardFocusQueue) {
+                    boardFocusQueue += BoardFocus(
+                        sn,
+                        (p.cx / fw.coerceAtLeast(1)).coerceIn(0f, 1f),
+                        (p.cy / fh.coerceAtLeast(1)).coerceIn(0f, 1f),
+                        now,
+                    )
+                }
+            }
+            added = true
+        }
+        if (added) boxLastOcrAt = 0L // 新台窗口：下一帧 OCR 不等节流
+    }
 
     // 挑码模式：预览浮层 + 底部「已选/填入」栏
     private lateinit var pickOverlay: BarcodePickOverlay
@@ -1131,6 +1173,7 @@ class LiveScanActivity : AppCompatActivity() {
                             val fw = bmp.width; val fh = bmp.height
                             runOnUiThread {
                                 if (generation == cameraGeneration && activityResumed) {
+                                    noteBoardNewSns(positioned, fw, fh, withFocus = true)
                                     boardState = com.anglesgirl.labelscanner.model.BoardScanClassifier
                                         .accumulateFrame(
                                             boardState, positioned, emptyList(), fw, fh,
@@ -1584,8 +1627,32 @@ class LiveScanActivity : AppCompatActivity() {
         if (now - boxLastOcrAt < if (boardScanMode) 250L else 400L) return
         if (!boxOcrBusy.compareAndSet(false, true)) return
         boxLastOcrAt = now
+        // 整板新 SN 窗口：优先裁队首未齐台周围 60% 区域 OCR，印字像素
+        // 占比大、单轮快；坐标偏移回全帧系再做按台关联。台齐了/窗口
+        // 过期（6 秒）出队。无焦点时全帧 OCR（共识票池靠它）。
+        val focus = if (!boardScanMode) null else synchronized(boardFocusQueue) {
+            boardFocusQueue.removeAll { f ->
+                now - f.at > 6000L ||
+                    boardState.units.firstOrNull { it.sn == f.sn }?.isComplete == true
+            }
+            boardFocusQueue.firstOrNull()
+        }
+        var cropLeft = 0; var cropTop = 0; var cropW = bmp.width; var cropH = bmp.height
+        if (focus != null) {
+            cropW = (bmp.width * 0.6f).toInt().coerceAtLeast(1)
+            cropH = (bmp.height * 0.6f).toInt().coerceAtLeast(1)
+            cropLeft = (focus.nx * bmp.width - cropW / 2).toInt()
+                .coerceIn(0, (bmp.width - cropW).coerceAtLeast(0))
+            cropTop = (focus.ny * bmp.height - cropH / 2).toInt()
+                .coerceIn(0, (bmp.height - cropH).coerceAtLeast(0))
+        }
+        val fullW = bmp.width; val fullH = bmp.height
         val ocrBmp = runCatching {
-            val copy = bmp.copy(bmp.config ?: Bitmap.Config.ARGB_8888, false)
+            val copy = if (focus != null) {
+                Bitmap.createBitmap(bmp, cropLeft, cropTop, cropW, cropH)
+            } else {
+                bmp.copy(bmp.config ?: Bitmap.Config.ARGB_8888, false)
+            }
             when {
                 smallLabelMode ->
                     com.anglesgirl.labelscanner.camera.ImageEnhance.upscale2x(copy).also {
@@ -1625,18 +1692,23 @@ class LiveScanActivity : AppCompatActivity() {
                                 // OCR 行带位置：同帧 SN 人读行当锚点，日期/型号行就近关联。
                                 // ocrBmp 可能被缩到 1920 宽，坐标按 ocrBmp 尺寸归一即可
                                 // （关联只看相对距离）。
+                                // 焦点裁剪时坐标偏移回全帧系（缩放比按裁剪宽算）。
+                                val scale = ocrBmp.width.toFloat() / cropW.coerceAtLeast(1)
                                 val positioned = rawLines.mapNotNull { l ->
                                     val t = l.text.trim()
                                     val box = l.boundingBox ?: return@mapNotNull null
                                     if (t.isEmpty()) null else
                                         com.anglesgirl.labelscanner.model.PositionedValue(
-                                            t, box.centerX().toFloat(), box.centerY().toFloat()
+                                            t,
+                                            box.centerX() + cropLeft * scale,
+                                            box.centerY() + cropTop * scale,
                                         )
                                 }
                                 boardState = com.anglesgirl.labelscanner.model.BoardScanClassifier
                                     .accumulateFrame(
                                         boardState, emptyList(), positioned,
-                                        ocrBmp.width, ocrBmp.height,
+                                        (fullW * scale).toInt().coerceAtLeast(1),
+                                        (fullH * scale).toInt().coerceAtLeast(1),
                                         android.os.SystemClock.elapsedRealtime(),
                                     )
                                 updateBoardHint()
@@ -1696,6 +1768,7 @@ class LiveScanActivity : AppCompatActivity() {
                         val fw = if (swap) copy.height else copy.width
                         val fh = if (swap) copy.width else copy.height
                         runOnUiThread {
+                            noteBoardNewSns(positioned, fw, fh, withFocus = false)
                             boardState = com.anglesgirl.labelscanner.model.BoardScanClassifier
                                 .accumulateFrame(
                                     boardState, positioned, emptyList(), fw, fh,
