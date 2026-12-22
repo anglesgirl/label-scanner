@@ -103,9 +103,9 @@ object BoxScanClassifier {
     private val QTY_VALUE = Regex("^(\\d{1,3})\\s*(PCS|PC5|PC|EA)?\\.?$")
     /** ④ 兜底：行内任意位置的 "N PCS"，数字前面不能是字母数字（防 "ABC10PCS" 这种码内数字）。 */
     private val QTY_PCS_BEFORE = Regex("(?<![0-9A-Za-z])(\\d{1,3})\\s*(?:PCS|PC5|PC|EA)(?![0-9A-Za-z])")
-    private val DATE_SEP = Regex("(\\d{4})[-/. ](\\d{1,2})[-/. ](\\d{1,2})")
+    private val DATE_SEP = Regex("(?<!\\d)(\\d{4})[-/. ](\\d{1,2})[-/. ](\\d{1,2})(?!\\d)")
     /** 年月（只有年月时补 01，如生产日期 2026-11 → 2026-11-01）。 */
-    private val DATE_YM = Regex("(\\d{4})[-/. ](\\d{1,2})(?!\\s*[-/. ]\\s*\\d)")
+    private val DATE_YM = Regex("(?<!\\d)(\\d{4})[-/. ](\\d{1,2})(?!\\d)(?!\\s*[-/. ]\\s*\\d)")
     private val DATE8 = Regex("^\\d{8}$")
 
     private fun parseQty(lines: List<String>): Int {
@@ -188,27 +188,27 @@ object BoxScanClassifier {
                 sapLabeled = preferMaterial(sapLabeled, it)
             }
             if (date.isEmpty()) {
-                DATE_SEP.find(line)?.let { g ->
+                // 逐个候选试：先出现的假日期（年份不合理等）不能挡住真日期；
+                // 只有年月（2026-12）补 01 当 1 号。
+                date = DATE_SEP.findAll(line).firstNotNullOfOrNull { g ->
                     normalizeDate(
                         g.groupValues[1].toIntOrNull(),
                         g.groupValues[2].toIntOrNull(),
                         g.groupValues[3].toIntOrNull(),
-                    )?.let { date = it }
-                } ?: DATE_YM.find(line)?.let { g ->
+                    )
+                } ?: DATE_YM.findAll(line).firstNotNullOfOrNull { g ->
                     normalizeDate(
                         g.groupValues[1].toIntOrNull(),
                         g.groupValues[2].toIntOrNull(),
                         1,
-                    )?.let { date = it }
-                } ?: run {
-                    if (DATE8.matches(line)) {
-                        normalizeDate(
-                            line.substring(0, 4).toIntOrNull(),
-                            line.substring(4, 6).toIntOrNull(),
-                            line.substring(6, 8).toIntOrNull(),
-                        )?.let { date = it }
-                    }
-                }
+                    )
+                } ?: if (DATE8.matches(line)) {
+                    normalizeDate(
+                        line.substring(0, 4).toIntOrNull(),
+                        line.substring(4, 6).toIntOrNull(),
+                        line.substring(6, 8).toIntOrNull(),
+                    ) ?: ""
+                } else ""
             }
         }
 
@@ -362,9 +362,18 @@ object BoxScanClassifier {
         return emptyList()
     }
 
-    private fun normalizeDate(y: Int?, m: Int?, d: Int?): String? {
-        if (y == null || m == null || d == null) return null
-        if (y !in 1900..2100 || m !in 1..12 || d !in 1..31) return null
-        return "%04d%02d%02d".format(y, m, d)
+    private fun normalizeDate(yIn: Int?, m: Int?, d: Int?): String? {
+        if (yIn == null || m == null || d == null) return null
+        // 年份只认 202x（2026-12-22 真机年月标签 2026-12 识别成 28260101）：
+        // 282x 是 OCR 把 0 读成 8，纠回 202x；其余年份不认，留空等下一帧。
+        // 真实日历校验：2 月 30 日等不可能日期不认。
+        val y = if (yIn in 2820..2829) yIn - 800 else yIn
+        if (y !in 2020..2029) return null
+        return try {
+            java.time.LocalDate.of(y, m, d)
+            "%04d%02d%02d".format(y, m, d)
+        } catch (_: java.time.DateTimeException) {
+            null
+        }
     }
 }

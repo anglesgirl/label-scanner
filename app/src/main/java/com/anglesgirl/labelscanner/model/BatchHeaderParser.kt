@@ -137,10 +137,12 @@ object BatchHeaderParser {
             }
             else -> return null
         }
-        if (y !in 2000..2050) return null
+        // 年份只认 202x；282x 是 OCR 把 0 读成 8，纠回 202x（与其它路径同规则）。
+        val yy = if (y in 2820..2829) y - 800 else y
+        if (yy !in 2020..2029) return null
         return try {
-            LocalDate.of(y, m, d)
-            "%04d%02d%02d".format(y, m, d)
+            LocalDate.of(yy, m, d)
+            "%04d%02d%02d".format(yy, m, d)
         } catch (_: DateTimeException) {
             null
         }

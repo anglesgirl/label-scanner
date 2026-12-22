@@ -101,14 +101,14 @@ object BoxParser {
      * 与 LabelParser 同款容错：数字间允许 OCR 插入空白（2026-08-2 9）、
      * 全角分隔符（－·．）、中文年月日（2026年11月1日）。 */
     private val DATE_ANY = Regex(
-        "(\\d(?:\\s*\\d){3}\\s*[-/. _－·．]\\s*\\d(?:\\s*\\d){0,1}\\s*[-/. _－·．]\\s*\\d(?:\\s*\\d){0,1}" +
-            "|\\d{4}\\s*年\\s*\\d{1,2}\\s*月\\s*\\d{1,2}\\s*日)"
+        "(?<!\\d)(\\d(?:\\s*\\d){3}\\s*[-/. _－·．]\\s*\\d(?:\\s*\\d){0,1}\\s*[-/. _－·．]\\s*\\d(?:\\s*\\d){0,1}" +
+            "|\\d{4}\\s*年\\s*\\d{1,2}\\s*月\\s*\\d{1,2}\\s*日)(?!\\d)"
     )
     /** 行内年月（只有年月时补 01，如生产日期 2026-11 → 2026-11-01）。 */
     private val DATE_YM_ANY = Regex(
-        "(\\d(?:\\s*\\d){3}\\s*[-/. _－·．]\\s*\\d(?:\\s*\\d){0,1}" +
+        "(?<!\\d)(\\d(?:\\s*\\d){3}\\s*[-/. _－·．]\\s*\\d(?:\\s*\\d){0,1}" +
             "|\\d{4}\\s*年\\s*\\d{1,2}\\s*月)" +
-            "(?!\\s*[-/. _－·．]\\s*\\d)(?!\\s*\\d)"
+            "(?!\\d)(?!\\s*[-/. _－·．]\\s*\\d)(?!\\s*\\d)"
     )
 
     /** 日期字段分隔符；数字间允许 OCR 插入空白（如 2026-08-2 9）。 */
@@ -182,10 +182,13 @@ object BoxParser {
         return validDate(year.toIntOrNull(), month.toIntOrNull(), day.toIntOrNull())
     }
 
-    /** 真实日历校验（2 月 30 日、13 月无效）；年份沿用旧范围 1900..2100。 */
-    private fun validDate(y: Int?, m: Int?, d: Int?): String? {
-        if (y == null || m == null || d == null) return null
-        if (y !in 1900..2100) return null
+    /** 真实日历校验（2 月 30 日、13 月无效）；年份只认 202x
+     *  （2026-12-22 真机年月标签 2026-12 识别成 28260101：282x 是 OCR
+     *  把 0 读成 8，纠回 202x；其余年份不认，宁可留空也不填错）。 */
+    private fun validDate(yIn: Int?, m: Int?, d: Int?): String? {
+        if (yIn == null || m == null || d == null) return null
+        val y = if (yIn in 2820..2829) yIn - 800 else yIn
+        if (y !in 2020..2029) return null
         return try {
             java.time.LocalDate.of(y, m, d)
             "%04d%02d%02d".format(y, m, d)
@@ -353,16 +356,17 @@ object BoxParser {
             val upper = l.uppercase()
             if (date.isEmpty() && (upper.startsWith("DATE") || upper.startsWith("MFG") ||
                         upper.startsWith("生产日期") || upper.startsWith("PD"))) {
-                (DATE_ANY.find(l)?.groupValues?.get(1)
-                    ?: DATE_YM_ANY.find(l)?.groupValues?.get(1))
-                    ?.let { raw -> normalizeDate(raw)?.let { n -> date = n } }
+                // 逐个候选试：先出现的假日期不能挡住后面的真日期。
+                date = DATE_ANY.findAll(l).firstNotNullOfOrNull { normalizeDate(it.groupValues[1]) }
+                    ?: DATE_YM_ANY.findAll(l).firstNotNullOfOrNull { normalizeDate(it.groupValues[1]) }
+                    ?: date
             }
             // 裸日期行：先整行归一；整行不是日期时再行内提取 —— 一行并排两字段
             // （如 `3011211002   2025-09-17`）时日期只是其中一段，行内取出来即可。
             // 只收合法的日期，不会引入新值。年月（2026-11）也收，补 01 当 1 号。
             val nd = normalizeDate(l)
-                ?: DATE_ANY.find(l)?.groupValues?.get(1)?.let { raw -> normalizeDate(raw) }
-                ?: DATE_YM_ANY.find(l)?.groupValues?.get(1)?.let { raw -> normalizeDate(raw) }
+                ?: DATE_ANY.findAll(l).firstNotNullOfOrNull { normalizeDate(it.groupValues[1]) }
+                ?: DATE_YM_ANY.findAll(l).firstNotNullOfOrNull { normalizeDate(it.groupValues[1]) }
             if (nd != null) bareDates.add(nd)
         }
         if (date.isEmpty()) {

@@ -22,9 +22,9 @@ object LabelParser {
     private val DATE_SEP = Regex("^\\s*(\\d(?:\\s*\\d){3})\\s*[-/. _－·．]\\s*(\\d(?:\\s*\\d){0,1})\\s*[-/. _－·．]\\s*(\\d(?:\\s*\\d){0,1})\\s*$")
     private val DATE_CN = Regex("^\\s*(\\d(?:\\s*\\d){3})\\s*年\\s*(\\d(?:\\s*\\d){0,1})\\s*月\\s*(\\d(?:\\s*\\d){0,1})\\s*日\\s*$")
     /** 行内日期提取，分隔符之间及数字内部均可有 OCR 空白。 */
-    private val DATE_INLINE = Regex("\\d(?:\\s*\\d){3}\\s*[-/. _－·．]\\s*\\d(?:\\s*\\d){0,1}\\s*[-/. _－·．]\\s*\\d(?:\\s*\\d){0,1}")
+    private val DATE_INLINE = Regex("(?<!\\d)\\d(?:\\s*\\d){3}\\s*[-/. _－·．]\\s*\\d(?:\\s*\\d){0,1}\\s*[-/. _－·．]\\s*\\d(?:\\s*\\d){0,1}(?!\\d)")
     /** 行内年月提取（只有年月时补 01）：先试完整日期，找不到再试这个。 */
-    private val DATE_YM_INLINE = Regex("\\d(?:\\s*\\d){3}\\s*[-/. _－·．]\\s*\\d(?:\\s*\\d){0,1}(?!\\s*[-/. _－·．]\\s*\\d)")
+    private val DATE_YM_INLINE = Regex("(?<!\\d)\\d(?:\\s*\\d){3}\\s*[-/. _－·．]\\s*\\d(?:\\s*\\d){0,1}(?!\\d)(?!\\s*[-/. _－·．]\\s*\\d)")
     private val EAN13 = Pattern.compile("^69\\d{11}$")
     private val MAT10 = Pattern.compile("^\\d{10}$")
     /** 本厂标准料号：11 位且末尾 01（如 20822700301）。12 位末尾 01 同样是标准料号。 */
@@ -83,8 +83,12 @@ object LabelParser {
         return validDate(y, m, d)
     }
 
-    private fun validDate(year: Int, month: Int, day: Int): String? {
-        if (year !in 2000..2050) return null
+    private fun validDate(yearIn: Int, month: Int, day: Int): String? {
+        // 年份合理性（2026-12-22 真机：年月标签 2026-12 识别成 28260101）：
+        // 生产日期只认 202x；282x 是 OCR 把 0 读成 8，纠回 202x 再校验，
+        // 其余年份一律不认，宁可留空等下一帧也不填错年份。
+        val year = if (yearIn in 2820..2829) yearIn - 800 else yearIn
+        if (year !in 2020..2029) return null
         return try {
             LocalDate.of(year, month, day)
             "%04d%02d%02d".format(year, month, day)
@@ -422,8 +426,10 @@ object LabelParser {
      * 整行/分段流程里识别，避免把 SN/物料里的数字串当日期。
      */
     fun extractDateInline(line: String): String? {
-        val hit = DATE_INLINE.find(line)?.value ?: DATE_YM_INLINE.find(line)?.value ?: return null
-        return normalizeDateCandidate(hit)
+        // 逐个候选试：行内先出现的假日期（年份不合理等）不能挡住后面的真日期。
+        for (hit in DATE_INLINE.findAll(line)) normalizeDateCandidate(hit.value)?.let { return it }
+        for (hit in DATE_YM_INLINE.findAll(line)) normalizeDateCandidate(hit.value)?.let { return it }
+        return null
     }
 
     /**
