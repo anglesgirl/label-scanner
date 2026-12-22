@@ -1525,6 +1525,7 @@ class LiveScanActivity : AppCompatActivity() {
         val stableSec = if (s.lastProgressAt > 0)
             (android.os.SystemClock.elapsedRealtime() - s.lastProgressAt) / 1000 else 0
         tvScanHint.text = "已扫 ${s.units.size} 台 · 物料日期已齐 ${s.completeCount} 台" +
+            (if (s.boardDateCount > 0) " · 日期整板共识补 ${s.boardDateCount} 台" else "") +
             (if (s.pendingCount > 0) " · 待确认 ${s.pendingCount} 台（靠近该台标签再扫）" else "") +
             (if (s.units.isNotEmpty() && stableSec >= 3) " · 已稳定 ${stableSec} 秒，扫完点完成" else " · 继续移动扫完整板")
     }
@@ -1545,6 +1546,7 @@ class LiveScanActivity : AppCompatActivity() {
                     listOf(
                         it.sn, it.materialCode, it.productionDate, it.ean69, it.model,
                         it.pendingFields.joinToString(","),
+                        if (it.dateFromBoard) "board" else "",
                     ).joinToString("\t")
                 }),
             ),

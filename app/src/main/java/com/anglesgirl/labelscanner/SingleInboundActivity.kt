@@ -98,6 +98,7 @@ class SingleInboundActivity : AppCompatActivity() {
     private data class BoardRow(
         var sn: String, var material: String, var date: String,
         var ean69: String, var model: String, var pending: String,
+        var dateFromBoard: Boolean = false,
     )
     private val boardRows = mutableListOf<BoardRow>()
     private lateinit var llBoardList: LinearLayout
@@ -111,7 +112,7 @@ class SingleInboundActivity : AppCompatActivity() {
             val f = row.split("\t")
             if (f.size < 6 || f[0].isBlank()) continue
             var material = f[1]; val date = f[2]; val ean = f[3]; var model = f[4]
-            var pending = f[5]
+            var pending = f[5]; val dateFromBoard = f.getOrNull(6) == "board"
             if (ean.isNotBlank()) {
                 val entry = lookup69().lookupEntry(ean)
                 if (entry != null) {
@@ -125,11 +126,14 @@ class SingleInboundActivity : AppCompatActivity() {
             }
             val existing = boardRows.firstOrNull { it.sn == f[0] }
             if (existing == null) {
-                boardRows += BoardRow(f[0], material, date, ean, model, pending); added++
+                boardRows += BoardRow(f[0], material, date, ean, model, pending, dateFromBoard); added++
             } else {
                 // 重扫同一板：新值补旧空缺，已定字段不被空值冲掉。
                 if (existing.material.isBlank()) existing.material = material
-                if (existing.date.isBlank()) existing.date = date
+                if (date.isNotBlank() && (existing.date.isBlank() ||
+                        (existing.dateFromBoard && !dateFromBoard))) {
+                    existing.date = date; existing.dateFromBoard = dateFromBoard
+                }
                 if (existing.ean69.isBlank()) existing.ean69 = ean
                 if (existing.model.isBlank()) existing.model = model
                 existing.pending = pending
@@ -759,7 +763,9 @@ class SingleInboundActivity : AppCompatActivity() {
             if (isPending) view.setBackgroundColor(cc(R.color.ls_err_bg))
             view.findViewById<TextView>(R.id.tvBoardSn).text = "${index + 1}. ${row.sn}"
             view.findViewById<TextView>(R.id.tvBoardFields).text =
-                "物料 ${row.material.ifBlank { "待确认" }} · 日期 ${row.date.ifBlank { "待确认" }}" +
+                "物料 ${row.material.ifBlank { "待确认" }} · 日期 " +
+                (if (row.date.isBlank()) "待确认"
+                 else row.date + if (row.dateFromBoard) "（整板共识）" else "") +
                 "\n型号 ${row.model.ifBlank { "—" }} · 69码 ${row.ean69.ifBlank { "—" }}"
             val tvPending = view.findViewById<TextView>(R.id.tvBoardPending)
             if (isPending) {
@@ -793,7 +799,7 @@ class SingleInboundActivity : AppCompatActivity() {
             .setView(box)
             .setPositiveButton("保存") { _, _ ->
                 row.material = CandidateNormalizer.normalize(etMat.text.toString().trim(), "material")
-                row.date = etDt.text.toString().trim()
+                row.date = etDt.text.toString().trim(); row.dateFromBoard = false
                 row.model = etModel.text.toString().trim()
                 row.ean69 = etEan.text.toString().trim()
                 // 69 互查：物料空则反查补，型号空则补型号，不一致标待确认不覆盖。

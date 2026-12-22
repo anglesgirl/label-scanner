@@ -425,11 +425,16 @@ object LabelParser {
      * 只提取"带分隔符"的日期（格式特征强、误伤小）；8 位纯数字留在
      * 整行/分段流程里识别，避免把 SN/物料里的数字串当日期。
      */
-    fun extractDateInline(line: String): String? {
-        // 逐个候选试：行内先出现的假日期（年份不合理等）不能挡住后面的真日期。
-        for (hit in DATE_INLINE.findAll(line)) normalizeDateCandidate(hit.value)?.let { return it }
-        for (hit in DATE_YM_INLINE.findAll(line)) normalizeDateCandidate(hit.value)?.let { return it }
-        return null
+    fun extractDateInline(line: String): String? = extractDatesInline(line).firstOrNull()
+
+    /** 行内全部日期（整板一行可能并排两台的日期，只取第一个会丢一台）。 */
+    fun extractDatesInline(line: String): List<String> {
+        val out = mutableListOf<String>()
+        for (hit in DATE_INLINE.findAll(line)) normalizeDateCandidate(hit.value)?.let { out += it }
+        if (out.isEmpty()) {
+            for (hit in DATE_YM_INLINE.findAll(line)) normalizeDateCandidate(hit.value)?.let { out += it }
+        }
+        return out.distinct()
     }
 
     /**

@@ -90,4 +90,43 @@ class BoardScanClassifierTest {
         s = BoardScanClassifier.accumulateFrame(s, matB, emptyList(), 1000, 1000, 2000L)
         assertEquals("301061026101", s.units[0].materialCode)
     }
+
+    /** 真机场景：同物料多台、只有 2 台日期关联定下，其余靠整板共识补并标记。 */
+    @Test
+    fun boardDateConsensusPropagatesWithinSameMaterial() {
+        val sns = listOf("CY4LV00015", "CY4LV000EX", "CY4LV000RG", "CY4LV000WQ")
+        val frame = sns.flatMapIndexed { i, sn ->
+            listOf(pv(sn, 100f + i * 250, 300f), pv("301143200201", 100f + i * 250, 420f))
+        }
+        val ocr = listOf(
+            pv("CY4LV00015", 100f, 200f), pv("2026-12-01", 100f, 500f),
+            pv("CY4LV000EX", 350f, 200f), pv("2026-12-01", 350f, 500f),
+        )
+        var s = BoardScanState()
+        repeat(2) { i ->
+            s = BoardScanClassifier.accumulateFrame(s, frame, emptyList(), 1000, 1000, i * 400L)
+            s = BoardScanClassifier.accumulateFrame(s, emptyList(), ocr, 1000, 1000, i * 400L + 100)
+        }
+        assertEquals(4, s.completeCount)
+        assertTrue(s.units.all { it.productionDate == "20261201" })
+        assertEquals(2, s.boardDateCount)
+        // 票池被异日期冲破 80%：共识撤回，传播的日期退回待确认。
+        val rival = listOf(pv("2026-11-15", 100f, 800f), pv("2026-11-15", 500f, 800f))
+        repeat(2) { s = BoardScanClassifier.accumulateFrame(s, emptyList(), rival, 1000, 1000, 2000L + it * 400) }
+        assertEquals(0, s.boardDateCount)
+        assertEquals(2, s.completeCount)
+    }
+
+    /** OCR 把 SN 的 1 读成 I 也能当锚点，同行日期不丢。 */
+    @Test
+    fun fuzzySnAnchorAndSameLineDate() {
+        val frame = listOf(pv("CY4LV00015", 500f, 400f), pv("301143200201", 500f, 550f))
+        val ocr = listOf(pv("CY4LV000I5 2026-12-01", 500f, 200f))
+        var s = BoardScanState()
+        repeat(2) { i ->
+            s = BoardScanClassifier.accumulateFrame(s, frame, emptyList(), 1000, 1000, i * 400L)
+            s = BoardScanClassifier.accumulateFrame(s, emptyList(), ocr, 1000, 1000, i * 400L + 100)
+        }
+        assertEquals("20261201", s.units[0].productionDate)
+    }
 }

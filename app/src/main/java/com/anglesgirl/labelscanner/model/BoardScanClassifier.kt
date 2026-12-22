@@ -34,6 +34,8 @@ data class BoardUnit(
     val model: String = "",
     /** 待确认字段名（material/date）：有候选但票数不够或打平。 */
     val pendingFields: Set<String> = emptySet(),
+    /** 日期来自整板共识传播（非本台关联定下），界面须标明来源。 */
+    val dateFromBoard: Boolean = false,
 ) {
     val isComplete: Boolean get() = materialCode.isNotBlank() && productionDate.isNotBlank()
 }
@@ -49,11 +51,14 @@ data class BoardScanState(
     val intrinsicMaterial: Map<String, String> = emptyMap(),
     val intrinsicDate: Map<String, String> = emptyMap(),
     val intrinsicEan: Map<String, String> = emptyMap(),
+    /** 整板日期票池：所有 OCR/条码日期候选（不分台），共识传播判定用。 */
+    val boardDateVotes: Map<String, Int> = emptyMap(),
     /** 最近一次有进展（新台或新字段定下）的时刻，稳定期判定用。 */
     val lastProgressAt: Long = 0L,
 ) {
     val completeCount: Int get() = units.count { it.isComplete }
     val pendingCount: Int get() = units.count { !it.isComplete }
+    val boardDateCount: Int get() = units.count { it.dateFromBoard }
 }
 
 object BoardScanClassifier {
@@ -153,14 +158,35 @@ object BoardScanClassifier {
                 pendingPo = false
                 if (t.matches(Regex("^\\d{10,12}$"))) continue
             }
-            // SN 人读行：整行就是 SN，或 S/N: 后跟 SN。
-            val snText = Regex("(?i)(?:S/N|SN|序列号)\\s*[:：]?\\s*([A-Za-z0-9]{6,30})")
-                .find(t)?.groupValues?.get(1)
-                ?: t.takeIf { LabelParser.classify(it)?.first == "sn" }
-            if (snText != null && LabelParser.classify(snText)?.first == "sn") {
-                // OCR 读到的 SN 不新收台（OCR 误读会造假台），只给已知台当锚点；
-                // 新台只认条码。锚点让同帧日期/型号行能关联到这台。
-                if (snText in knownSns) registerSn(snText, line.cx, line.cy)
+            // SN 人读行锚点：整行/S/N: 后跟 SN，或行内任一词元与已知 SN
+            // 编辑距离 ≤1（长 SN ≤2）且唯一最近。日期只在印字里、锚点全靠
+            // 人读 SN，精确匹配时 OCR 把 0 读成 O、1 读成 I 就整帧没锚点，
+            // 日期一票都投不出去（2026-12-22 真机 20 台日期待确认 18 台）。
+            val snTokens = buildList {
+                Regex("(?i)(?:S/N|SN|序列号)\\s*[:：]?\\s*([A-Za-z0-9]{6,30})")
+                    .find(t)?.groupValues?.get(1)?.let { add(it) }
+                addAll(t.split(Regex("[^A-Za-z0-9]+")).filter { it.length >= 6 })
+            }
+            var anchored = false
+            for (tok in snTokens) {
+                val match = knownSns.map { it to editDistance(tok.uppercase(), it.uppercase()) }
+                    .filter { (sn, d) -> d <= if (sn.length >= 14) 2 else 1 }
+                    .sortedBy { it.second }
+                if (match.isNotEmpty() && (match.size == 1 || match[1].second > match[0].second)) {
+                    // OCR 读到的 SN 不新收台（误读会造假台），只给已知台当锚点。
+                    registerSn(match[0].first, line.cx, line.cy)
+                    anchored = true
+                    break
+                }
+            }
+            if (anchored) {
+                // 同行可能并排印着日期/型号，锚点行不能整行丢弃。
+                MODEL_LINE.find(t)?.groupValues?.get(1)?.let {
+                    candidates += Triple("model", it, line)
+                }
+                LabelParser.extractDatesInline(t).forEach {
+                    candidates += Triple("date", it, line)
+                }
                 continue
             }
             MODEL_LINE.find(t)?.groupValues?.get(1)?.let {
@@ -177,7 +203,7 @@ object BoardScanClassifier {
                     "date" -> candidates += Triple("date", cls.second, line)
                 }
             }
-            LabelParser.extractDateInline(t)?.let {
+            LabelParser.extractDatesInline(t).forEach {
                 candidates += Triple("date", it, line)
             }
         }
@@ -203,6 +229,14 @@ object BoardScanClassifier {
             }
         }
 
+        // 整板日期票池：日期候选不分台全记（同帧同值同位置去重，防
+        // classify 与行内提取对同一行重复计数）。关联投不出去的日期
+        // 也进池——共识传播靠它判断整板日期是否一致。
+        val boardDateVotes = state.boardDateVotes.toMutableMap()
+        candidates.filter { it.first == "date" }
+            .distinctBy { Triple(it.second, it.third.cx.toInt(), it.third.cy.toInt()) }
+            .forEach { boardDateVotes[it.second] = (boardDateVotes[it.second] ?: 0) + 1 }
+
         // ---- 重建每台字段（定下/待确认） ----
         val prevBySn = state.units.associateBy { it.sn }
         val units = knownSns.map { sn ->
@@ -226,21 +260,70 @@ object BoardScanClassifier {
             BoardUnit(sn, material, date, ean, model, pending)
         }.sortedBy { prevBySn[it.sn]?.let { _ -> state.units.indexOfFirst { u -> u.sn == it.sn } } ?: Int.MAX_VALUE }
 
+        // ---- 整板日期共识传播 ----
+        // 日期只在印字里，密集板上就近关联常因等距被拒，逐台定不下；
+        // 但同物料的一组里若已有 ≥2 台日期定下且全一致、整板日期票池
+        // 同值严格最高且占 ≥80%（≥3 票），判这组日期一致，补给组内
+        // 日期未定的台并标 dateFromBoard。任一台后来定下不同日期或票池
+        // 占比跌破，共识即失效、传播自动撤回（每帧重算，不粘住）。
+        // 只在同物料组内传播，异物料台不沾，防串台。
+        val poolTotal = boardDateVotes.values.sum()
+        val poolTop = boardDateVotes.entries.sortedByDescending { it.value }.firstOrNull()
+        val poolOk = poolTop != null && poolTop.value >= 3 && poolTotal > 0 &&
+            poolTop.value * 5 >= poolTotal * 4 &&
+            boardDateVotes.values.count { it == poolTop.value } == 1
+        val unitsFinal = if (!poolOk) units else {
+            val consensusByMaterial = units
+                .filter { it.materialCode.isNotBlank() && it.productionDate.isNotBlank() }
+                .groupBy { it.materialCode }
+                .filterValues { g ->
+                    g.size >= 2 && g.all { it.productionDate == poolTop!!.key }
+                }
+                .keys
+            if (consensusByMaterial.isEmpty()) units else units.map { u ->
+                if (u.productionDate.isBlank() && u.materialCode in consensusByMaterial) {
+                    u.copy(
+                        productionDate = poolTop!!.key,
+                        pendingFields = u.pendingFields - "date",
+                        dateFromBoard = true,
+                    )
+                } else u
+            }
+        }
+
         // 进展判定：新台，或某台字段从空变定下。
         if (!progressed) {
-            progressed = units.any { u ->
+            progressed = unitsFinal.any { u ->
                 val p = prevBySn[u.sn]
                 p != null && ((p.materialCode.isBlank() && u.materialCode.isNotBlank()) ||
                     (p.productionDate.isBlank() && u.productionDate.isNotBlank()))
             }
         }
         return BoardScanState(
-            units = units,
+            units = unitsFinal,
             votes = votes,
             intrinsicMaterial = intrinsicMat,
             intrinsicDate = intrinsicDate,
             intrinsicEan = intrinsicEan,
+            boardDateVotes = boardDateVotes,
             lastProgressAt = if (progressed) nowMs else state.lastProgressAt,
         )
+    }
+
+    /** 编辑距离（OCR SN 锚点模糊匹配用，长度差超限直接返回大值）。 */
+    private fun editDistance(a: String, b: String): Int {
+        if (kotlin.math.abs(a.length - b.length) > 2) return Int.MAX_VALUE / 2
+        var prev = IntArray(b.length + 1) { it }
+        for (i in 1..a.length) {
+            val cur = IntArray(b.length + 1); cur[0] = i
+            for (j in 1..b.length) {
+                cur[j] = minOf(
+                    prev[j] + 1, cur[j - 1] + 1,
+                    prev[j - 1] + if (a[i - 1] == b[j - 1]) 0 else 1,
+                )
+            }
+            prev = cur
+        }
+        return prev[b.length]
     }
 }
