@@ -99,6 +99,15 @@ class LiveScanActivity : AppCompatActivity() {
         const val EXTRA_BOX_EAN69 = "extra_box_ean69"
         const val EXTRA_BOX_MODEL = "extra_box_model"
 
+        /**
+         * 整板直播模式（单条入库「扫整板」）：一板多台、每台物料/日期可不同，
+         * 边扫边按 SN 累计成台，字段按同帧位置就近关联 + 多帧投票定
+         * （见 BoardScanClassifier），台数未知不自动回，手动点完成。
+         * 结果：EXTRA_BOARD_UNITS 每条 "SN\t物料\t日期\t69\t型号\t待确认字段"。
+         */
+        const val EXTRA_BOARD_SCAN = "extra_board_scan"
+        const val EXTRA_BOARD_UNITS = "extra_board_units"
+
         /** true = 使用 USB UVC 外接摄像头（内窥镜）作为取景源，交互与手机摄像头完全一致。
          *  由设置页「摄像头来源」决定（旧参数 EXTRA_USB_CAMERA 兼容保留）。 */
         const val EXTRA_USB_CAMERA = "extra_usb_camera"
@@ -202,6 +211,10 @@ class LiveScanActivity : AppCompatActivity() {
     private var boxLastOcrAt = 0L
     private val boxOcrBusy = java.util.concurrent.atomic.AtomicBoolean(false)
 
+    /** 整板直播模式：按台累计（见 BoardScanClassifier），与整箱共用三路引擎。 */
+    private var boardScanMode = false
+    private var boardState = com.anglesgirl.labelscanner.model.BoardScanState()
+
     // 挑码模式：预览浮层 + 底部「已选/填入」栏
     private lateinit var pickOverlay: BarcodePickOverlay
     private lateinit var ivSnapshot: android.widget.ImageView
@@ -250,6 +263,7 @@ class LiveScanActivity : AppCompatActivity() {
         wantIntegrated = intent.getBooleanExtra(EXTRA_WANT_INTEGRATED, false)
         continuousMode = intent.getBooleanExtra(EXTRA_CONTINUOUS, false)
         boxScanMode = intent.getBooleanExtra(EXTRA_BOX_SCAN, false)
+        boardScanMode = intent.getBooleanExtra(EXTRA_BOARD_SCAN, false)
         expectedCount = intent.getIntExtra(EXTRA_EXPECTED_COUNT, 0)
         initialCodes += intent.getStringArrayListExtra(EXTRA_INITIAL_CODES).orEmpty()
         usbMode = com.anglesgirl.labelscanner.util.CameraPrefs.isUsb(this)
@@ -257,6 +271,7 @@ class LiveScanActivity : AppCompatActivity() {
         // 连续扫：右上角按钮变成「完成」，已扫 N 箱会显示在按钮上；没扫到直接退出即取消
         findViewById<Button>(R.id.btnCloseScan).setOnClickListener {
             if (boxScanMode) finishBoxScan()
+            else if (boardScanMode) finishBoardScan()
             else if (continuousMode) finishContinuous()
             else finish()
         }
@@ -265,6 +280,11 @@ class LiveScanActivity : AppCompatActivity() {
             // 够 QTY 时自动回，不用等用户点。
             findViewById<Button>(R.id.btnCloseScan).text = "✓ 完成"
             tvScanHint.text = "对准整箱标签，靠近条码列慢慢移动：序列号会累计，够 QTY 自动回"
+        }
+        if (boardScanMode) {
+            // 整板直播：台数未知不自动回，扫完点完成；提示里显示稳定时长。
+            findViewById<Button>(R.id.btnCloseScan).text = "✓ 完成"
+            tvScanHint.text = "对准整板慢慢移动：每台按序列号累计，物料/日期就近关联，扫完点完成"
         }
         findViewById<Button>(R.id.btnSwitchCamera).setOnClickListener { switchCameraSource() }
 
@@ -974,10 +994,10 @@ class LiveScanActivity : AppCompatActivity() {
         }
         // 整箱直播：ML Kit 并行引擎与 zxing 同时跑（独立 busy，互不阻塞），
         // 结果并入同一累计。放在 zxing busy 门之前，zxing 忙时 ML Kit 照跑。
-        if (boxScanMode) maybeRunBoxMlkit(bmp, rotationDegrees, cameraGeneration)
+        if (boxScanMode || boardScanMode) maybeRunBoxMlkit(bmp, rotationDegrees, cameraGeneration)
         // 整箱 OCR 同样放在 zxing busy 门之前：分块解码一帧数秒，挂在解码线程里
         // OCR 轮次被饿死，QTY 迟迟不定（2026-12-22 真机 9 PCS 等很久）。
-        if (boxScanMode) maybeRunBoxOcr(bmp, cameraGeneration)
+        if (boxScanMode || boardScanMode) maybeRunBoxOcr(bmp, cameraGeneration)
         // 帧调度：**每帧都尝试**（busy 时自然跳过当前帧）。原来集成码困难模式每 2 帧
         // 才跑一次、又是 3x 放大慢解码，用户体感"扫很久"；配合渐进解码（1x→2x→3x）
         // 常见情况毫秒级命中，等于把帧率翻倍又让单帧变快。
@@ -1038,6 +1058,10 @@ class LiveScanActivity : AppCompatActivity() {
                     // SN 跨帧累计去重，不怕单帧不全。
                     boxScanMode -> (ZxingDecoder.decode(bmp, 1f) + ZxingDecoder.decodeTiled(bmp))
                         .distinct().map { it to null }
+                    // 整板直播要位置做按台关联：渐进 + 分块并集（同值不同位置都保留，
+                    // 每台标签上都有自己的物料码，distinct 按值会把别台的候选吞掉）。
+                    boardScanMode -> ZxingDecoder.decodeWithPositionsProgressive(bmp) +
+                        ZxingDecoder.decodeTiledWithPositions(bmp)
                     else -> ZxingDecoder.decode(bmp, 1f).ifEmpty { ZxingDecoder.decodeTiled(bmp) }.map { it to null }
                 }
                 if (generation != cameraGeneration) return@execute
@@ -1084,6 +1108,29 @@ class LiveScanActivity : AppCompatActivity() {
                         // 某个码、码集变来变去，就永远确认不了）。上报后 500ms
                         // 冷却期内不重复报同一组。码集完全变化则重新累计。
                         val cur = typed.map { it.value }.toSet()
+                        if (boardScanMode) {
+                            // 整板不走 3/5 确认（与整箱同理）；每帧带位置并入按台
+                            // 关联投票，重复帧正是投票来源，不做新码过滤。
+                            val positioned = found.map { (v, r) ->
+                                com.anglesgirl.labelscanner.model.PositionedValue(
+                                    v,
+                                    r?.centerX()?.toFloat() ?: bmp.width / 2f,
+                                    r?.centerY()?.toFloat() ?: bmp.height / 2f,
+                                )
+                            }
+                            val fw = bmp.width; val fh = bmp.height
+                            runOnUiThread {
+                                if (generation == cameraGeneration && activityResumed) {
+                                    boardState = com.anglesgirl.labelscanner.model.BoardScanClassifier
+                                        .accumulateFrame(
+                                            boardState, positioned, emptyList(), fw, fh,
+                                            android.os.SystemClock.elapsedRealtime(),
+                                        )
+                                    updateBoardHint()
+                                }
+                            }
+                            return@execute
+                        }
                         if (boxScanMode) {
                             // 整箱直播不走 3/5 多帧确认：密集 SN 每帧解出的子集都
                             // 不一样，偶发解出的码凑不齐 3 次就被过滤（真机只累计
@@ -1121,7 +1168,7 @@ class LiveScanActivity : AppCompatActivity() {
                     // 集成码模式例外：集成码是 2D 码（DataMatrix/PDF417），OCR 读不出，
                     // 跑了只会拿文本行凑数当候选，纯属噪音，直接跳过。
                     // 整箱直播不走这条：它自带节流 OCR（maybeRunBoxOcr），无码时也照跑。
-                    if (!boxScanMode) {
+                    if (!boxScanMode && !boardScanMode) {
                         if (wantIntegrated) {
                             zxingBusy.set(false)
                             return@execute
@@ -1472,6 +1519,39 @@ class LiveScanActivity : AppCompatActivity() {
         finish()
     }
 
+    /** 整板直播顶部提示：台数 · 已齐 · 待确认 · 稳定时长（无新进展秒数）。 */
+    private fun updateBoardHint() {
+        val s = boardState
+        val stableSec = if (s.lastProgressAt > 0)
+            (android.os.SystemClock.elapsedRealtime() - s.lastProgressAt) / 1000 else 0
+        tvScanHint.text = "已扫 ${s.units.size} 台 · 物料日期已齐 ${s.completeCount} 台" +
+            (if (s.pendingCount > 0) " · 待确认 ${s.pendingCount} 台（靠近该台标签再扫）" else "") +
+            (if (s.units.isNotEmpty() && stableSec >= 3) " · 已稳定 ${stableSec} 秒，扫完点完成" else " · 继续移动扫完整板")
+    }
+
+    /** 整板直播结束：每台一条带回（字段可空/待确认，宿主列表里人工补），空手 = 取消。 */
+    private fun finishBoardScan() {
+        val units = boardState.units
+        if (units.isEmpty()) {
+            finish()
+            return
+        }
+        beep()
+        setResult(
+            RESULT_OK,
+            Intent().putStringArrayListExtra(
+                EXTRA_BOARD_UNITS,
+                ArrayList(units.map {
+                    listOf(
+                        it.sn, it.materialCode, it.productionDate, it.ean69, it.model,
+                        it.pendingFields.joinToString(","),
+                    ).joinToString("\t")
+                }),
+            ),
+        )
+        finish()
+    }
+
     /**
      * 整箱直播的节流 OCR：最多每 400ms 跑一次，读 QTY / SAP / 日期。
      * QTY/物料/日期/型号都定下后停跑，把 CPU 让给条码分块解码。
@@ -1482,7 +1562,8 @@ class LiveScanActivity : AppCompatActivity() {
      */
     private fun maybeRunBoxOcr(bmp: Bitmap, generation: Int) {
         val s = boxState
-        if (s.qty > 0 && s.materialCode.isNotEmpty() &&
+        // 整板没有"全定下就停"：新台随时入画，OCR 必须一直跑。
+        if (!boardScanMode && s.qty > 0 && s.materialCode.isNotEmpty() &&
             s.productionDate.isNotEmpty() && s.model.isNotEmpty()
         ) return
         val now = android.os.SystemClock.elapsedRealtime()
@@ -1517,19 +1598,40 @@ class LiveScanActivity : AppCompatActivity() {
                     .addOnSuccessListener { text ->
                         boxOcrBusy.set(false)
                         if (generation != cameraGeneration || !activityResumed || paused.get()) return@addOnSuccessListener
-                        val lines = text.textBlocks.flatMap { it.lines }
-                            .map { it.text.trim() }.filter { it.isNotEmpty() }
+                        val rawLines = text.textBlocks.flatMap { it.lines }
+                        val lines = rawLines.map { it.text.trim() }.filter { it.isNotEmpty() }
                         if (lines.isEmpty()) return@addOnSuccessListener
                         // 累计状态只在主线程改：条码分支（onCodesCollected）也在主线程，
                         // 避免两路 read-modify-write 互相覆盖丢数据。
                         runOnUiThread {
-                            boxState = com.anglesgirl.labelscanner.model.BoxScanClassifier.accumulate(
-                                boxState, emptyList(), lines
-                            )
-                            updateBoxHint()
-                            if (boxState.isComplete) {
-                                beep()
-                                finishBoxScan()
+                            if (boardScanMode) {
+                                // OCR 行带位置：同帧 SN 人读行当锚点，日期/型号行就近关联。
+                                // ocrBmp 可能被缩到 1920 宽，坐标按 ocrBmp 尺寸归一即可
+                                // （关联只看相对距离）。
+                                val positioned = rawLines.mapNotNull { l ->
+                                    val t = l.text.trim()
+                                    val box = l.boundingBox ?: return@mapNotNull null
+                                    if (t.isEmpty()) null else
+                                        com.anglesgirl.labelscanner.model.PositionedValue(
+                                            t, box.centerX().toFloat(), box.centerY().toFloat()
+                                        )
+                                }
+                                boardState = com.anglesgirl.labelscanner.model.BoardScanClassifier
+                                    .accumulateFrame(
+                                        boardState, emptyList(), positioned,
+                                        ocrBmp.width, ocrBmp.height,
+                                        android.os.SystemClock.elapsedRealtime(),
+                                    )
+                                updateBoardHint()
+                            } else {
+                                boxState = com.anglesgirl.labelscanner.model.BoxScanClassifier.accumulate(
+                                    boxState, emptyList(), lines
+                                )
+                                updateBoxHint()
+                                if (boxState.isComplete) {
+                                    beep()
+                                    finishBoxScan()
+                                }
                             }
                         }
                     }
@@ -1557,6 +1659,34 @@ class LiveScanActivity : AppCompatActivity() {
         }.onSuccess { task ->
             task.addOnSuccessListener { barcodes ->
                 if (generation != cameraGeneration || !activityResumed || paused.get()) {
+                    return@addOnSuccessListener
+                }
+                if (boardScanMode) {
+                    // 整板：每帧全部码带位置并入关联投票（重复帧是票源，不做新码过滤）。
+                    // ML Kit 框坐标在旋转后画面系，帧尺寸按旋转取有效宽高。
+                    val positioned = barcodes.mapNotNull { bc ->
+                        val v = bc.rawValue?.trim()?.takeIf { it.isNotEmpty() }
+                            ?: return@mapNotNull null
+                        val box = bc.boundingBox
+                        com.anglesgirl.labelscanner.model.PositionedValue(
+                            v,
+                            box?.centerX()?.toFloat() ?: copy.width / 2f,
+                            box?.centerY()?.toFloat() ?: copy.height / 2f,
+                        )
+                    }
+                    if (positioned.isNotEmpty()) {
+                        val swap = rotationDegrees == 90 || rotationDegrees == 270
+                        val fw = if (swap) copy.height else copy.width
+                        val fh = if (swap) copy.width else copy.height
+                        runOnUiThread {
+                            boardState = com.anglesgirl.labelscanner.model.BoardScanClassifier
+                                .accumulateFrame(
+                                    boardState, positioned, emptyList(), fw, fh,
+                                    android.os.SystemClock.elapsedRealtime(),
+                                )
+                            updateBoardHint()
+                        }
+                    }
                     return@addOnSuccessListener
                 }
                 val fresh = barcodes.mapNotNull { it.rawValue?.trim()?.takeIf { v -> v.isNotEmpty() } }

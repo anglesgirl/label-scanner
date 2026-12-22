@@ -67,6 +67,38 @@
                 android:textSize="14sp" android:insetTop="0dp" android:insetBottom="0dp" />
         </LinearLayout>
 
+        <Button
+            android:id="@+id/btnBoardScan"
+            android:layout_width="match_parent"
+            android:layout_height="50dp"
+            android:layout_marginTop="8dp"
+            android:backgroundTint="@color/ls_accent"
+            android:text="📷 扫整板（直播累计多台，每台物料/日期独立）"
+            android:textColor="#FFFFFF"
+            android:textSize="14sp" android:insetTop="0dp" android:insetBottom="0dp" />
+
+        <!-- 整板采集结果：每台一行（SN · 物料 · 日期），待确认标红，点行修正 -->
+        <TextView
+            android:id="@+id/tvBoardTitle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="整板采集（每台独立物料/日期，点行可修正）"
+            android:textSize="13sp"
+            android:textStyle="bold"
+            android:textColor="@color/ls_text_dim"
+            android:visibility="gone" />
+
+        <LinearLayout
+            android:id="@+id/llBoardList"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:orientation="vertical"
+            android:background="@color/ls_card"
+            android:padding="8dp"
+            android:visibility="gone" />
+
         <!-- 已识别的条码（点击可选择用途修正） -->
         <TextView
             android:layout_width="match_parent"

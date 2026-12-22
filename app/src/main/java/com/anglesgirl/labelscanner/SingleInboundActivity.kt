@@ -90,6 +90,58 @@ class SingleInboundActivity : AppCompatActivity() {
     private lateinit var tvTrayCount: TextView
 
     private val snList = mutableListOf<String>()
+
+    /**
+     * 整板采集的台列表（每台独立物料/日期，与共享字段互不相干）。
+     * 非空时保存走整板路径：按台存，物料缺失的台不存、留在列表待补。
+     */
+    private data class BoardRow(
+        var sn: String, var material: String, var date: String,
+        var ean69: String, var model: String, var pending: String,
+    )
+    private val boardRows = mutableListOf<BoardRow>()
+    private lateinit var llBoardList: LinearLayout
+
+    /** 整板直播返回：每台一行带回，69 反查补物料/互查警告，合并进台列表（同 SN 更新）。 */
+    private val boardScan = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode != RESULT_OK) return@registerForActivityResult
+        val rows = result.data?.getStringArrayListExtra(LiveScanActivity.EXTRA_BOARD_UNITS).orEmpty()
+        var added = 0
+        for (row in rows) {
+            val f = row.split("\t")
+            if (f.size < 6 || f[0].isBlank()) continue
+            var material = f[1]; val date = f[2]; val ean = f[3]; var model = f[4]
+            var pending = f[5]
+            if (ean.isNotBlank()) {
+                val entry = lookup69().lookupEntry(ean)
+                if (entry != null) {
+                    if (model.isBlank()) model = entry.model
+                    val mNorm = if (entry.materialCode.length == 10) entry.materialCode + "01" else entry.materialCode
+                    when {
+                        material.isBlank() -> { material = mNorm; pending = pending.replace("material", "").trim(',') }
+                        material != mNorm -> pending = (pending + ",69不一致").trim(',')
+                    }
+                }
+            }
+            val existing = boardRows.firstOrNull { it.sn == f[0] }
+            if (existing == null) {
+                boardRows += BoardRow(f[0], material, date, ean, model, pending); added++
+            } else {
+                // 重扫同一板：新值补旧空缺，已定字段不被空值冲掉。
+                if (existing.material.isBlank()) existing.material = material
+                if (existing.date.isBlank()) existing.date = date
+                if (existing.ean69.isBlank()) existing.ean69 = ean
+                if (existing.model.isBlank()) existing.model = model
+                existing.pending = pending
+            }
+        }
+        rebuildBoardList()
+        val incomplete = boardRows.count { it.material.isBlank() }
+        tvStatus.text = "✅ 整板扫回 ${rows.size} 台（新增 $added 台，共 ${boardRows.size} 台）" +
+            (if (incomplete > 0) "\n⚠️ $incomplete 台物料待确认，点行修正或靠近再扫一遍整板" else "") +
+            "\n保存时按台入库（同物料+日期分组计数量）"
+        updateSaveButton()
+    }
     private val codeCandidates = mutableListOf<String>()
     /** 候选值的来源（条码 / OCR），仅用于界面标注。 */
     private val codeCandidateSources = mutableMapOf<String, String>()
@@ -178,6 +230,7 @@ class SingleInboundActivity : AppCompatActivity() {
         etSn = findViewById(R.id.etSn)
         findViewById<Button>(R.id.btnToggle69).setOnClickListener { toggleMaterialEanView() }
         llSnList = findViewById(R.id.llSnList)
+        llBoardList = findViewById(R.id.llBoardList)
         llCodeCandidates = findViewById(R.id.llCodeCandidates)
         tvStatus = findViewById(R.id.tvStatus)
         tvTrayCount = findViewById(R.id.tvTrayCount)
@@ -198,6 +251,13 @@ class SingleInboundActivity : AppCompatActivity() {
                     .putStringArrayListExtra(LiveScanActivity.EXTRA_INITIAL_CODES, ArrayList(snList))
                     // 补扫一律走「定格 + 点选填入」，可多选（2026-09-14 用户要求）
                     .putExtra(LiveScanActivity.EXTRA_PICK_MODE, true)
+            )
+        }
+        findViewById<Button>(R.id.btnBoardScan).setOnClickListener {
+            boardScan.launch(
+                Intent(this, LiveScanActivity::class.java)
+                    .putExtra(LiveScanActivity.EXTRA_TITLE, "扫整板")
+                    .putExtra(LiveScanActivity.EXTRA_BOARD_SCAN, true)
             )
         }
         findViewById<Button>(R.id.btnSave).setOnClickListener { confirmSave() }
@@ -585,6 +645,7 @@ class SingleInboundActivity : AppCompatActivity() {
     }
 
     private fun confirmSave() {
+        if (boardRows.isNotEmpty()) { saveBoardRows(); return }
         if (etSn.text.toString().isNotBlank() && etSn.text.toString().trim() !in snList && snList.isNotEmpty()) {
             snList.add(etSn.text.toString().trim())
         }
@@ -659,15 +720,106 @@ class SingleInboundActivity : AppCompatActivity() {
         etMaterial.setText(""); etDate.setText("")
         etSn.setText(""); recognizedEan69 = ""; recognizedModel = ""; eanMismatchWarning = ""
         showingEan69 = false; findViewById<Button>(R.id.btnToggle69).text = "69"
-        snList.clear(); codeCandidates.clear()
-        rebuildSnList(); rebuildCodeCandidates()
+        snList.clear(); codeCandidates.clear(); boardRows.clear()
+        rebuildSnList(); rebuildCodeCandidates(); rebuildBoardList()
         tvStatus.text = ""
     }
 
     private fun updateSaveButton() {
-        findViewById<Button>(R.id.btnSave).text =
-            if (snList.size <= 1) "✅ 保存入库（每 SN 一行）"
-            else "✅ 保存入库（${snList.size} 条，共享字段）"
+        findViewById<Button>(R.id.btnSave).text = when {
+            boardRows.isNotEmpty() -> "✅ 保存整板（${boardRows.size} 台，每台独立）"
+            snList.size <= 1 -> "✅ 保存入库（每 SN 一行）"
+            else -> "✅ 保存入库（${snList.size} 条，共享字段）"
+        }
+    }
+
+    /** 整板台列表：每台一行，物料/日期缺失或待确认标红，点行修正、✕ 删除。 */
+    private fun rebuildBoardList() {
+        val title = findViewById<TextView>(R.id.tvBoardTitle)
+        title.visibility = if (boardRows.isEmpty()) android.view.View.GONE else android.view.View.VISIBLE
+        llBoardList.visibility = title.visibility
+        llBoardList.removeAllViews()
+        for ((index, row) in boardRows.withIndex()) {
+            val view = LayoutInflater.from(this).inflate(R.layout.item_sn_row, llBoardList, false)
+            val tv = view.findViewById<TextView>(R.id.tvSnItem)
+            val matPart = row.material.ifBlank { "物料待确认" }
+            val datePart = row.date.ifBlank { "日期待确认" }
+            tv.text = "${index + 1}. ${row.sn}\n    $matPart · $datePart" +
+                (if (row.model.isNotBlank()) " · ${row.model}" else "") +
+                (if (row.pending.isNotBlank()) " ⚠️${row.pending}" else "")
+            if (row.material.isBlank() || row.date.isBlank() || row.pending.isNotBlank())
+                tv.setTextColor(cc(R.color.ls_err))
+            tv.setOnClickListener { editBoardRow(index) }
+            view.findViewById<Button>(R.id.btnDelSn).setOnClickListener {
+                if (index in boardRows.indices) boardRows.removeAt(index)
+                rebuildBoardList(); updateSaveButton()
+            }
+            llBoardList.addView(view)
+        }
+    }
+
+    /** 修正一台的物料/日期（整板关联不确定时人工定，不拿别台的值顶）。 */
+    private fun editBoardRow(index: Int) {
+        val row = boardRows.getOrNull(index) ?: return
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val etMat = EditText(this).apply { hint = "物料编码"; setText(row.material) }
+        val etDt = EditText(this).apply { hint = "生产日期 yyyyMMdd"; setText(row.date) }
+        box.addView(etMat); box.addView(etDt)
+        AlertDialog.Builder(this)
+            .setTitle("修正 ${row.sn}")
+            .setView(box)
+            .setPositiveButton("保存") { _, _ ->
+                row.material = CandidateNormalizer.normalize(etMat.text.toString().trim(), "material")
+                row.date = etDt.text.toString().trim()
+                if (row.material.isNotBlank()) row.pending = row.pending.replace("material", "").trim(',')
+                if (row.date.isNotBlank()) row.pending = row.pending.replace("date", "").trim(',')
+                rebuildBoardList()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    /**
+     * 整板保存：每台一条记录，数量按（物料+日期+69+型号）分组计
+     * （与共享字段保存同一口径：WMS 校验数量与 SN 数一致）。
+     * 物料缺失的台不存、留在列表待补，绝不拿别台物料顶替。
+     */
+    private fun saveBoardRows() {
+        val tray = etTrayCode.text.toString().trim()
+        if (tray.isEmpty()) { Toast.makeText(this, "托盘号必填（扫描或输入托盘码）", Toast.LENGTH_SHORT).show(); return }
+        val ready = boardRows.filter { it.material.isNotBlank() }
+        if (ready.isEmpty()) {
+            Toast.makeText(this, "整板台物料都待确认，先点行修正或再扫一遍", Toast.LENGTH_LONG).show(); return
+        }
+        val groups = ready.groupBy { listOf(it.material, it.date, it.ean69, it.model) }
+        val records = ready.map { row ->
+            LabelResult(
+                materialCode = row.material, productionDate = row.date, serialNumber = row.sn,
+                quantity = groups[listOf(row.material, row.date, row.ean69, row.model)]?.size ?: 1,
+                ean69 = row.ean69, model = row.model, trayCode = tray,
+            )
+        }
+        DbExecutor.run({
+            RecordStore.append(this@SingleInboundActivity, records)
+            // 69 与物料不一致的台不 learn，防把错配写进对照表（与共享路径同规则）。
+            ready.filter { !it.pending.contains("69不一致") }
+                .distinctBy { it.ean69 to it.material }
+                .forEach { lookup69().learn(it.ean69, it.material, it.model) }
+            records.size
+        }) { result ->
+            result.onSuccess { saved ->
+                LastSavedHint.refresh(this@SingleInboundActivity, findViewById(R.id.tvLastSavedSn), prefix = "")
+                updateTrayCount()
+                val left = boardRows.size - ready.size
+                boardRows.removeAll(ready.toSet())
+                rebuildBoardList(); updateSaveButton()
+                tvStatus.text = "✅ 整板已保存 $saved 台（托盘 $tray）" +
+                    (if (left > 0) "\n⚠️ $left 台物料待确认未保存，留在列表里补" else "")
+                Toast.makeText(this@SingleInboundActivity, "已保存 $saved 台", Toast.LENGTH_SHORT).show()
+            }.onFailure {
+                Toast.makeText(this@SingleInboundActivity, "保存失败：${it.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     private fun updateTrayCount() {
@@ -691,7 +843,7 @@ class SingleInboundActivity : AppCompatActivity() {
         val hasTray = etTrayCode.text.toString().trim().isNotEmpty()
         val locked = !hasTray
         val gated = listOf(
-            R.id.btnTakePhoto, R.id.btnScanDoc, R.id.btnPickGallery,
+            R.id.btnTakePhoto, R.id.btnScanDoc, R.id.btnPickGallery, R.id.btnBoardScan,
             R.id.btnScanMaterial, R.id.btnToggle69,
             R.id.btnLookup69, R.id.btnScanDate,
             R.id.btnScanAddSn, R.id.btnSave,
