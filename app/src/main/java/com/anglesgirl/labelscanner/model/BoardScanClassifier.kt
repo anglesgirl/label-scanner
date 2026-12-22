@@ -220,7 +220,13 @@ object BoardScanClassifier {
                 if (d1 > diag * MAX_DIST_RATIO) continue
                 if (ranked.size > 1) {
                     val d2 = ranked[1].second
-                    if (d2 < d1 * MARGIN_RATIO + diag * MARGIN_ABS_RATIO) continue
+                    // 日期只在印字里、位置离 SN 锚点远，1.4 倍间隔在密集板上
+                    // 几乎全拒（真机 18/20 待确认）；日期放宽到 1.15 倍，
+                    // 串台靠 ≥2 票严格最高 + 共识撤回兜底。物料/69 是条码
+                    // 同帧锚点近，维持 1.4 倍严判。
+                    val margin = if (field == "date") 1.15 else MARGIN_RATIO
+                    val marginAbs = if (field == "date") 0.01 else MARGIN_ABS_RATIO
+                    if (d2 < d1 * margin + diag * marginAbs) continue
                 }
                 if (!castThisFrame.add(Triple(nearest.sn, field, value))) continue
                 val fieldVotes = votes.getOrPut(nearest.sn) { mutableMapOf() }
