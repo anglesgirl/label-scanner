@@ -253,7 +253,14 @@ object BoardScanClassifier {
                 val sorted = box.entries.sortedByDescending { it.value }
                 val top = sorted.first()
                 val strictTop = sorted.size == 1 || sorted[1].value < top.value
-                return if (top.value >= CONFIRM_VOTES && strictTop) top.key to false
+                // 日期一票定（2026-12-22 真机：整板日期等很久，单台 <3 秒全出）。
+                // 单台扫描日期 OCR 出一次就填；整板原来要 ≥2 票 + 共识 ≥2 台
+                // 定下 + 票池 ≥80%，鸡生蛋要等很多轮 OCR。日期已过 202x +
+                // 真实日历校验，无 rival 时一票即定；后来出现 rival 打平自动
+                // 退回待确认、反超改判（每帧重算，不粘住），误填能自纠。
+                val enough = top.value >= CONFIRM_VOTES ||
+                    (field == "date" && sorted.size == 1)
+                return if (enough && strictTop) top.key to false
                 else "" to true
             }
             val (material, matPending) = decided("material", intrinsicMat[sn])
@@ -268,22 +275,23 @@ object BoardScanClassifier {
 
         // ---- 整板日期共识传播 ----
         // 日期只在印字里，密集板上就近关联常因等距被拒，逐台定不下；
-        // 但同物料的一组里若已有 ≥2 台日期定下且全一致、整板日期票池
-        // 同值严格最高且占 ≥80%（≥3 票），判这组日期一致，补给组内
-        // 日期未定的台并标 dateFromBoard。任一台后来定下不同日期或票池
-        // 占比跌破，共识即失效、传播自动撤回（每帧重算，不粘住）。
-        // 只在同物料组内传播，异物料台不沾，防串台。
+        // 同物料组已有 ≥1 台日期定下且全一致、整板日期票池同值严格最高
+        // 且过半（≥2 票），判这组日期一致，补给组内日期未定的台并标
+        // dateFromBoard（门槛 2026-12-22 下调：原 ≥2 台+≥3 票+≥80% 要等
+        // 很多轮 OCR，用户报整板日期等很久）。任一台后来定下不同日期
+        // （本台定下优先于传播）或票池不再过半，共识失效自动撤回
+        // （每帧重算，不粘住）。只在同物料组内传播，异物料台不沾。
         val poolTotal = boardDateVotes.values.sum()
         val poolTop = boardDateVotes.entries.sortedByDescending { it.value }.firstOrNull()
-        val poolOk = poolTop != null && poolTop.value >= 3 && poolTotal > 0 &&
-            poolTop.value * 5 >= poolTotal * 4 &&
+        val poolOk = poolTop != null && poolTop.value >= 2 && poolTotal > 0 &&
+            poolTop.value * 2 > poolTotal &&
             boardDateVotes.values.count { it == poolTop.value } == 1
         val unitsFinal = if (!poolOk) units else {
             val consensusByMaterial = units
                 .filter { it.materialCode.isNotBlank() && it.productionDate.isNotBlank() }
                 .groupBy { it.materialCode }
                 .filterValues { g ->
-                    g.size >= 2 && g.all { it.productionDate == poolTop!!.key }
+                    g.all { it.productionDate == poolTop!!.key }
                 }
                 .keys
             if (consensusByMaterial.isEmpty()) units else units.map { u ->

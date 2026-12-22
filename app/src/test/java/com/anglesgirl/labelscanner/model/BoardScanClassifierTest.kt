@@ -117,6 +117,49 @@ class BoardScanClassifierTest {
         assertEquals(2, s.completeCount)
     }
 
+    /** 日期一票定：无 rival 时一轮 OCR 即定日期（整板日期提速 vc64）；
+     *  rival 打平退回待确认。物料仍要 ≥2 票。 */
+    @Test
+    fun dateSingleVoteDecides() {
+        val frame = listOf(pv("CY4LV00015", 500f, 400f), pv("301143200201", 500f, 550f))
+        var s = BoardScanClassifier.accumulateFrame(
+            BoardScanState(), frame, emptyList(), 1000, 1000, 0L
+        )
+        s = BoardScanClassifier.accumulateFrame(
+            s, emptyList(),
+            listOf(pv("CY4LV00015", 500f, 200f), pv("2026-12-01", 500f, 650f)),
+            1000, 1000, 100L,
+        )
+        assertEquals("20261201", s.units[0].productionDate)
+        assertEquals("", s.units[0].materialCode) // 物料一票仍待确认
+        // rival 日期一票打平 → 退回待确认不误填
+        s = BoardScanClassifier.accumulateFrame(
+            s, emptyList(),
+            listOf(pv("CY4LV00015", 500f, 200f), pv("2026-11-15", 500f, 650f)),
+            1000, 1000, 200L,
+        )
+        assertEquals("", s.units[0].productionDate)
+        assertTrue("date" in s.units[0].pendingFields)
+    }
+
+    /** 共识一轮传播：同物料 4 台，一轮 OCR 读到 2 台日期即补齐其余（vc64）。 */
+    @Test
+    fun boardDateConsensusOneRound() {
+        val sns = listOf("CY4LV00015", "CY4LV000EX", "CY4LV000RG", "CY4LV000WQ")
+        val frame = sns.flatMapIndexed { i, sn ->
+            listOf(pv(sn, 100f + i * 250, 300f), pv("301143200201", 100f + i * 250, 420f))
+        }
+        var s = BoardScanState()
+        repeat(2) { s = BoardScanClassifier.accumulateFrame(s, frame, emptyList(), 1000, 1000, it * 400L) }
+        val ocr = listOf(
+            pv("CY4LV00015", 100f, 200f), pv("2026-12-01", 100f, 500f),
+            pv("CY4LV000EX", 350f, 200f), pv("2026-12-01", 350f, 500f),
+        )
+        s = BoardScanClassifier.accumulateFrame(s, emptyList(), ocr, 1000, 1000, 1000L)
+        assertEquals(4, s.completeCount)
+        assertEquals(2, s.boardDateCount)
+    }
+
     /** OCR 把 SN 的 1 读成 I 也能当锚点，同行日期不丢。 */
     @Test
     fun fuzzySnAnchorAndSameLineDate() {

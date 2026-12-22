@@ -214,6 +214,8 @@ class LiveScanActivity : AppCompatActivity() {
     /** 整板直播模式：按台累计（见 BoardScanClassifier），与整箱共用三路引擎。 */
     private var boardScanMode = false
     private var boardState = com.anglesgirl.labelscanner.model.BoardScanState()
+    /** 整板 zxing 帧计数：分块解码抽稀用（见 analyzeBitmap 整板分支）。 */
+    private var boardZxingFrame = 0
 
     // 挑码模式：预览浮层 + 底部「已选/填入」栏
     private lateinit var pickOverlay: BarcodePickOverlay
@@ -1060,8 +1062,16 @@ class LiveScanActivity : AppCompatActivity() {
                         .distinct().map { it to null }
                     // 整板直播要位置做按台关联：渐进 + 分块并集（同值不同位置都保留，
                     // 每台标签上都有自己的物料码，distinct 按值会把别台的候选吞掉）。
-                    boardScanMode -> ZxingDecoder.decodeWithPositionsProgressive(bmp) +
-                        ZxingDecoder.decodeTiledWithPositions(bmp)
+                    // 分块一轮 11 次解码每帧全跑会抢光 CPU，OCR 轮次被拖慢、
+                    // 日期迟迟不定（2026-12-22 真机整板日期等很久，单台 <3 秒）；
+                    // SN 跨帧累计不怕单帧不全，分块抽稀到每 4 帧一轮（渐进
+                    // 全空时立即补分块），把 CPU 让给 OCR 日期通道。
+                    boardScanMode -> {
+                        val progressive = ZxingDecoder.decodeWithPositionsProgressive(bmp)
+                        if (progressive.isEmpty() || ++boardZxingFrame % 4 == 0) {
+                            progressive + ZxingDecoder.decodeTiledWithPositions(bmp)
+                        } else progressive
+                    }
                     else -> ZxingDecoder.decode(bmp, 1f).ifEmpty { ZxingDecoder.decodeTiled(bmp) }.map { it to null }
                 }
                 if (generation != cameraGeneration) return@execute
@@ -1569,7 +1579,9 @@ class LiveScanActivity : AppCompatActivity() {
             s.productionDate.isNotEmpty() && s.model.isNotEmpty()
         ) return
         val now = android.os.SystemClock.elapsedRealtime()
-        if (now - boxLastOcrAt < 400L) return
+        // 整板日期全靠 OCR，节流 250ms（整箱 400ms 够 QTY 用）；实际轮次
+        // 还受 boxOcrBusy 门控，OCR 本身慢时自然排队不叠加。
+        if (now - boxLastOcrAt < if (boardScanMode) 250L else 400L) return
         if (!boxOcrBusy.compareAndSet(false, true)) return
         boxLastOcrAt = now
         val ocrBmp = runCatching {
@@ -1579,11 +1591,14 @@ class LiveScanActivity : AppCompatActivity() {
                     com.anglesgirl.labelscanner.camera.ImageEnhance.upscale2x(copy).also {
                         if (it !== copy && !copy.isRecycled) copy.recycle()
                     }
-                // 分析帧 4K 直接 OCR 又慢又费电；印字（QTY/SAP/日期）字大，
-                // 缩到 1920 宽足够，一轮快很多，三次判定约 1 秒出头。
-                copy.width > 1920 -> {
-                    val h = (copy.height * 1920f / copy.width).toInt().coerceAtLeast(1)
-                    Bitmap.createScaledBitmap(copy, 1920, h, true).also {
+                // 分析帧 4K 直接 OCR 又慢又费电；整箱印字（QTY/SAP/日期）字大，
+                // 缩到 1920 宽足够。整板一画面十几台、日期印字小，缩一半
+                // 线性尺寸就读不出（单台标签占满画面所以 <3 秒出日期），
+                // 整板保留 2560 宽换日期可读性。
+                copy.width > if (boardScanMode) 2560 else 1920 -> {
+                    val cap = if (boardScanMode) 2560 else 1920
+                    val h = (copy.height * cap.toFloat() / copy.width).toInt().coerceAtLeast(1)
+                    Bitmap.createScaledBitmap(copy, cap, h, true).also {
                         if (it !== copy && !copy.isRecycled) copy.recycle()
                     }
                 }
