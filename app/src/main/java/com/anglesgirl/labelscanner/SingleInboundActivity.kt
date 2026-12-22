@@ -318,6 +318,7 @@ class SingleInboundActivity : AppCompatActivity() {
         }
 
         rebuildSnList()
+        rebuildBoardList()
         rebuildCodeCandidates()
         updateSaveButton()
     }
@@ -733,24 +734,44 @@ class SingleInboundActivity : AppCompatActivity() {
         }
     }
 
-    /** 整板台列表：每台一行，物料/日期缺失或待确认标红，点行修正、✕ 删除。 */
+    /**
+     * 整板台列表（vc62 列表式界面）：每台一张卡片，SN/物料/日期/型号/69 全显示，
+     * 待确认整卡红底+红字，点卡修正、✕ 删除。标题行带统计（台数/已齐/待确认/
+     * 不同物料·日期种数），一眼看清这板混了多少种。共享字段模式在下方保留兼容。
+     */
     private fun rebuildBoardList() {
         val title = findViewById<TextView>(R.id.tvBoardTitle)
-        title.visibility = if (boardRows.isEmpty()) android.view.View.GONE else android.view.View.VISIBLE
-        llBoardList.visibility = title.visibility
+        val pendingCount = boardRows.count {
+            it.material.isBlank() || it.date.isBlank() || it.pending.isNotBlank()
+        }
+        title.text = if (boardRows.isEmpty()) "整板采集列表（暂无，点上方扫整板）" else
+            "整板采集列表：共 ${boardRows.size} 台 · 已齐 ${boardRows.size - pendingCount} 台" +
+            " · 待确认 $pendingCount 台" +
+            " · 物料 ${boardRows.map { it.material }.filter { it.isNotBlank() }.distinct().size} 种" +
+            " · 日期 ${boardRows.map { it.date }.filter { it.isNotBlank() }.distinct().size} 种" +
+            "（点卡可修正）"
+        title.setTextColor(cc(if (pendingCount > 0) R.color.ls_err else R.color.ls_text_dim))
+        llBoardList.visibility = if (boardRows.isEmpty()) android.view.View.GONE else android.view.View.VISIBLE
         llBoardList.removeAllViews()
         for ((index, row) in boardRows.withIndex()) {
-            val view = LayoutInflater.from(this).inflate(R.layout.item_sn_row, llBoardList, false)
-            val tv = view.findViewById<TextView>(R.id.tvSnItem)
-            val matPart = row.material.ifBlank { "物料待确认" }
-            val datePart = row.date.ifBlank { "日期待确认" }
-            tv.text = "${index + 1}. ${row.sn}\n    $matPart · $datePart" +
-                (if (row.model.isNotBlank()) " · ${row.model}" else "") +
-                (if (row.pending.isNotBlank()) " ⚠️${row.pending}" else "")
-            if (row.material.isBlank() || row.date.isBlank() || row.pending.isNotBlank())
-                tv.setTextColor(cc(R.color.ls_err))
-            tv.setOnClickListener { editBoardRow(index) }
-            view.findViewById<Button>(R.id.btnDelSn).setOnClickListener {
+            val view = LayoutInflater.from(this).inflate(R.layout.item_board_row, llBoardList, false)
+            val isPending = row.material.isBlank() || row.date.isBlank() || row.pending.isNotBlank()
+            if (isPending) view.setBackgroundColor(cc(R.color.ls_err_bg))
+            view.findViewById<TextView>(R.id.tvBoardSn).text = "${index + 1}. ${row.sn}"
+            view.findViewById<TextView>(R.id.tvBoardFields).text =
+                "物料 ${row.material.ifBlank { "待确认" }} · 日期 ${row.date.ifBlank { "待确认" }}" +
+                "\n型号 ${row.model.ifBlank { "—" }} · 69码 ${row.ean69.ifBlank { "—" }}"
+            val tvPending = view.findViewById<TextView>(R.id.tvBoardPending)
+            if (isPending) {
+                tvPending.visibility = android.view.View.VISIBLE
+                val reasons = mutableListOf<String>()
+                if (row.material.isBlank()) reasons += "物料待确认"
+                if (row.date.isBlank()) reasons += "日期待确认"
+                if (row.pending.contains("69不一致")) reasons += "69与物料不一致"
+                tvPending.text = "⚠️ " + reasons.joinToString(" · ") + "，点卡修正"
+            }
+            view.setOnClickListener { editBoardRow(index) }
+            view.findViewById<Button>(R.id.btnDelBoard).setOnClickListener {
                 if (index in boardRows.indices) boardRows.removeAt(index)
                 rebuildBoardList(); updateSaveButton()
             }
@@ -758,22 +779,40 @@ class SingleInboundActivity : AppCompatActivity() {
         }
     }
 
-    /** 修正一台的物料/日期（整板关联不确定时人工定，不拿别台的值顶）。 */
+    /** 修正一台的物料/日期/型号/69（整板关联不确定时人工定，不拿别台的值顶）。 */
     private fun editBoardRow(index: Int) {
         val row = boardRows.getOrNull(index) ?: return
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val etMat = EditText(this).apply { hint = "物料编码"; setText(row.material) }
         val etDt = EditText(this).apply { hint = "生产日期 yyyyMMdd"; setText(row.date) }
-        box.addView(etMat); box.addView(etDt)
+        val etModel = EditText(this).apply { hint = "型号（可选）"; setText(row.model) }
+        val etEan = EditText(this).apply { hint = "69 码（可选）"; setText(row.ean69) }
+        box.addView(etMat); box.addView(etDt); box.addView(etModel); box.addView(etEan)
         AlertDialog.Builder(this)
             .setTitle("修正 ${row.sn}")
             .setView(box)
             .setPositiveButton("保存") { _, _ ->
                 row.material = CandidateNormalizer.normalize(etMat.text.toString().trim(), "material")
                 row.date = etDt.text.toString().trim()
-                if (row.material.isNotBlank()) row.pending = row.pending.replace("material", "").trim(',')
-                if (row.date.isNotBlank()) row.pending = row.pending.replace("date", "").trim(',')
-                rebuildBoardList()
+                row.model = etModel.text.toString().trim()
+                row.ean69 = etEan.text.toString().trim()
+                // 69 互查：物料空则反查补，型号空则补型号，不一致标待确认不覆盖。
+                var mismatch = false
+                if (row.ean69.isNotBlank()) {
+                    lookup69().lookupEntry(row.ean69)?.let { entry ->
+                        val mNorm = if (entry.materialCode.length == 10)
+                            entry.materialCode + "01" else entry.materialCode
+                        if (row.material.isBlank()) row.material = mNorm
+                        else if (row.material != mNorm) mismatch = true
+                        if (row.model.isBlank()) row.model = entry.model
+                    }
+                }
+                val tokens = mutableListOf<String>()
+                if (row.material.isBlank()) tokens += "material"
+                if (row.date.isBlank()) tokens += "date"
+                if (mismatch) tokens += "69不一致"
+                row.pending = tokens.joinToString(",")
+                rebuildBoardList(); updateSaveButton()
             }
             .setNegativeButton("取消", null)
             .show()

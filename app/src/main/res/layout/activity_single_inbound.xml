@@ -23,109 +23,8 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="识别标签 → 自动填物料/日期/序列号 → 保存（可追加多条 SN，共享字段）"
+            android:text="整板直播：每台一行卡片（SN/物料/日期/型号/69 独立）→ 保存；下方共享字段为单标签兼容模式"
             android:textSize="12sp"
-            android:textColor="@color/ls_text_dim" />
-
-        <!-- 识别来源：拍照 / 文档扫描 / 相册 -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:orientation="horizontal">
-
-            <Button
-                android:id="@+id/btnTakePhoto"
-                android:layout_width="0dp"
-                android:layout_height="50dp"
-                android:layout_weight="1"
-                android:backgroundTint="@color/ls_primary"
-                android:text="自动拍照"
-                android:textColor="#FFFFFF"
-                android:textSize="14sp" android:insetTop="0dp" android:insetBottom="0dp" />
-
-            <Button
-                android:id="@+id/btnScanDoc"
-                android:layout_width="0dp"
-                android:layout_height="50dp"
-                android:layout_weight="1"
-                android:layout_marginStart="8dp"
-                android:backgroundTint="@color/ls_primary"
-                android:text="Google 扫描"
-                android:textColor="#FFFFFF"
-                android:textSize="14sp" android:insetTop="0dp" android:insetBottom="0dp" />
-
-            <Button
-                android:id="@+id/btnPickGallery"
-                android:layout_width="0dp"
-                android:layout_height="50dp"
-                android:layout_weight="1"
-                android:layout_marginStart="8dp"
-                android:backgroundTint="@color/ls_primary"
-                android:text="🖼️ 相册"
-                android:textColor="#FFFFFF"
-                android:textSize="14sp" android:insetTop="0dp" android:insetBottom="0dp" />
-        </LinearLayout>
-
-        <Button
-            android:id="@+id/btnBoardScan"
-            android:layout_width="match_parent"
-            android:layout_height="50dp"
-            android:layout_marginTop="8dp"
-            android:backgroundTint="@color/ls_accent"
-            android:text="📷 扫整板（直播累计多台，每台物料/日期独立）"
-            android:textColor="#FFFFFF"
-            android:textSize="14sp" android:insetTop="0dp" android:insetBottom="0dp" />
-
-        <!-- 整板采集结果：每台一行（SN · 物料 · 日期），待确认标红，点行修正 -->
-        <TextView
-            android:id="@+id/tvBoardTitle"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:text="整板采集（每台独立物料/日期，点行可修正）"
-            android:textSize="13sp"
-            android:textStyle="bold"
-            android:textColor="@color/ls_text_dim"
-            android:visibility="gone" />
-
-        <LinearLayout
-            android:id="@+id/llBoardList"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:orientation="vertical"
-            android:background="@color/ls_card"
-            android:padding="8dp"
-            android:visibility="gone" />
-
-        <!-- 已识别的条码（点击可选择用途修正） -->
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:text="已识别条码（点击选择用途）"
-            android:textSize="13sp"
-            android:textStyle="bold"
-            android:textColor="@color/ls_text_dim" />
-
-        <LinearLayout
-            android:id="@+id/llCodeCandidates"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:orientation="vertical"
-            android:background="@color/ls_card"
-            android:padding="8dp" />
-
-        <!-- 共享字段（每项：外部标识 + 输入框 + 扫描按钮） -->
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:text="共享字段（自动识别，扫描按钮可补扫修正）"
-            android:textSize="13sp"
-            android:textStyle="bold"
             android:textColor="@color/ls_text_dim" />
 
         <!-- 托盘输入缩短，右侧就近显示最近成功入库的序列号。 -->
@@ -225,6 +124,136 @@
             android:textSize="13sp"
             android:textStyle="bold"
             android:textColor="@color/ls_primary" />
+
+        <Button
+            android:id="@+id/btnBoardScan"
+            android:layout_width="match_parent"
+            android:layout_height="50dp"
+            android:layout_marginTop="8dp"
+            android:backgroundTint="@color/ls_accent"
+            android:text="📷 扫整板（直播累计多台，每台物料/日期独立）"
+            android:textColor="#FFFFFF"
+            android:textSize="14sp" android:insetTop="0dp" android:insetBottom="0dp" />
+
+        <!-- 识别来源：拍照 / 文档扫描 / 相册 -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btnTakePhoto"
+                android:layout_width="0dp"
+                android:layout_height="50dp"
+                android:layout_weight="1"
+                android:backgroundTint="@color/ls_primary"
+                android:text="自动拍照"
+                android:textColor="#FFFFFF"
+                android:textSize="14sp" android:insetTop="0dp" android:insetBottom="0dp" />
+
+            <Button
+                android:id="@+id/btnScanDoc"
+                android:layout_width="0dp"
+                android:layout_height="50dp"
+                android:layout_weight="1"
+                android:layout_marginStart="8dp"
+                android:backgroundTint="@color/ls_primary"
+                android:text="Google 扫描"
+                android:textColor="#FFFFFF"
+                android:textSize="14sp" android:insetTop="0dp" android:insetBottom="0dp" />
+
+            <Button
+                android:id="@+id/btnPickGallery"
+                android:layout_width="0dp"
+                android:layout_height="50dp"
+                android:layout_weight="1"
+                android:layout_marginStart="8dp"
+                android:backgroundTint="@color/ls_primary"
+                android:text="🖼️ 相册"
+                android:textColor="#FFFFFF"
+                android:textSize="14sp" android:insetTop="0dp" android:insetBottom="0dp" />
+        </LinearLayout>
+
+        <!-- 整板采集结果：每台一行（SN · 物料 · 日期），待确认标红，点行修正 -->
+        <TextView
+            android:id="@+id/tvBoardTitle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="整板采集列表（暂无，点上方扫整板）"
+            android:textSize="13sp"
+            android:textStyle="bold"
+            android:textColor="@color/ls_text_dim"
+ />
+
+        <LinearLayout
+            android:id="@+id/llBoardList"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:orientation="vertical"
+            android:visibility="gone" />
+
+        <!-- 操作按钮 -->
+        <Button
+            android:id="@+id/btnSave"
+            android:layout_width="match_parent"
+            android:layout_height="54dp"
+            android:layout_marginTop="16dp"
+            android:backgroundTint="@color/ls_ok"
+            android:text="✅ 保存入库（每 SN 一行）"
+            android:textColor="#FFFFFF"
+            android:textSize="16sp"
+            android:textStyle="bold" android:insetTop="0dp" android:insetBottom="0dp" />
+
+        <Button
+            android:id="@+id/btnReset"
+            android:layout_width="match_parent"
+            android:layout_height="46dp"
+            android:layout_marginTop="8dp"
+            android:backgroundTint="@color/ls_card"
+            android:text="🔄 清空，下一条"
+            android:textColor="@color/ls_text_dim"
+            android:textSize="14sp" android:insetTop="0dp" android:insetBottom="0dp" />
+
+        <TextView
+            android:id="@+id/tvStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text=""
+            android:textSize="13sp"
+            android:textColor="@color/ls_primary"
+            android:minHeight="40dp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dp"
+            android:text="共享字段模式（单标签拍照兼容，每台同物料/日期时用）"
+            android:textSize="13sp"
+            android:textStyle="bold"
+            android:textColor="@color/ls_text_dim" />
+
+        <!-- 已识别的条码（点击可选择用途修正） -->
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="已识别条码（点击选择用途）"
+            android:textSize="13sp"
+            android:textStyle="bold"
+            android:textColor="@color/ls_text_dim" />
+
+        <LinearLayout
+            android:id="@+id/llCodeCandidates"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:orientation="vertical"
+            android:background="@color/ls_card"
+            android:padding="8dp" />
 
         <TextView
             android:layout_width="match_parent"
@@ -393,38 +422,6 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
             android:orientation="vertical" />
-
-        <!-- 操作按钮 -->
-        <Button
-            android:id="@+id/btnSave"
-            android:layout_width="match_parent"
-            android:layout_height="54dp"
-            android:layout_marginTop="16dp"
-            android:backgroundTint="@color/ls_ok"
-            android:text="✅ 保存入库（每 SN 一行）"
-            android:textColor="#FFFFFF"
-            android:textSize="16sp"
-            android:textStyle="bold" android:insetTop="0dp" android:insetBottom="0dp" />
-
-        <Button
-            android:id="@+id/btnReset"
-            android:layout_width="match_parent"
-            android:layout_height="46dp"
-            android:layout_marginTop="8dp"
-            android:backgroundTint="@color/ls_card"
-            android:text="🔄 清空，下一条"
-            android:textColor="@color/ls_text_dim"
-            android:textSize="14sp" android:insetTop="0dp" android:insetBottom="0dp" />
-
-        <TextView
-            android:id="@+id/tvStatus"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:text=""
-            android:textSize="13sp"
-            android:textColor="@color/ls_primary"
-            android:minHeight="40dp" />
 
     </LinearLayout>
 </ScrollView>
