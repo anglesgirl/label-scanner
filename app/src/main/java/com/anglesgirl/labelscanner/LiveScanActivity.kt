@@ -1631,7 +1631,9 @@ class LiveScanActivity : AppCompatActivity() {
         val stableSec = if (s.lastProgressAt > 0)
             (android.os.SystemClock.elapsedRealtime() - s.lastProgressAt) / 1000 else 0
         tvScanHint.text = "已扫 ${s.units.size} 台 · 物料日期已齐 ${s.completeCount} 台" +
-            (if (s.boardDateCount > 0) " · 日期整板共识补 ${s.boardDateCount} 台" else "") +
+            (if (s.weakDateCount > 0)
+                " · 日期待核 ${s.weakDateCount} 台（共识 ${s.boardDateCount}/一票 ${s.singleDateCount}，黄标）"
+             else "") +
             (if (s.pendingCount > 0) " · 待确认 ${s.pendingCount} 台（靠近该台标签再扫）" else "") +
             (if (s.units.isNotEmpty() && stableSec >= 3) " · 已稳定 ${stableSec} 秒，扫完点完成" else " · 继续移动扫完整板")
     }
@@ -1652,7 +1654,7 @@ class LiveScanActivity : AppCompatActivity() {
                     listOf(
                         it.sn, it.materialCode, it.productionDate, it.ean69, it.model,
                         it.pendingFields.joinToString(","),
-                        if (it.dateFromBoard) "board" else "",
+                        it.dateSource,
                     ).joinToString("\t")
                 }),
             ),
@@ -1684,11 +1686,15 @@ class LiveScanActivity : AppCompatActivity() {
         // 占比大、单轮快；坐标偏移回全帧系再做按台关联。台齐了/窗口
         // 过期（6 秒）出队。无焦点时全帧 OCR（共识票池靠它）。
         val focus = if (!boardScanMode) null else synchronized(boardFocusQueue) {
+            // 强证据齐了才出队；一票/共识弱日期不封口——留队等后续实测
+            // 推翻或坐实，但排在未齐台之后，不挡新台提速（vc66）。
             boardFocusQueue.removeAll { f ->
-                now - f.at > 6000L ||
-                    boardState.units.firstOrNull { it.sn == f.sn }?.isComplete == true
+                val u = boardState.units.firstOrNull { it.sn == f.sn }
+                now - f.at > 6000L || (u?.isComplete == true && !u.dateWeak)
             }
-            boardFocusQueue.firstOrNull()
+            boardFocusQueue.firstOrNull { f ->
+                boardState.units.firstOrNull { it.sn == f.sn }?.isComplete != true
+            } ?: boardFocusQueue.firstOrNull()
         }
         var cropLeft = 0; var cropTop = 0; var cropW = bmp.width; var cropH = bmp.height
         if (focus != null) {

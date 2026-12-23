@@ -16,6 +16,7 @@
     <color name="result_highlight">#24361F</color>
     <color name="ls_warn">#FFB74D</color>
     <color name="ls_accent">#CE93D8</color>
+    <color name="ls_warn_bg">#3A341F</color>
     <color name="ls_err_bg">#3A1F1F</color>
     <color name="ls_scrim">#99000000</color>
     <color name="ls_badge">#82B1FF</color>

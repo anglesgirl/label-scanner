@@ -36,8 +36,19 @@ data class BoardUnit(
     val pendingFields: Set<String> = emptySet(),
     /** 日期来自整板共识传播（非本台关联定下），界面须标明来源。 */
     val dateFromBoard: Boolean = false,
+    /** 日期只靠本台一票定下（无 rival 时一票定，vc64 提速）：可能一票误读
+     *  （如 21 读成 27），界面黄标、保存前须确认，后续实测可推翻。 */
+    val dateSingleVote: Boolean = false,
 ) {
     val isComplete: Boolean get() = materialCode.isNotBlank() && productionDate.isNotBlank()
+    /** 弱证据日期：共识传播或一票定。实测多票/自证日期为强证据。 */
+    val dateWeak: Boolean get() = dateFromBoard || dateSingleVote
+    /** 日期来源标记：board=整板共识，single=一票定，空=实测多票/自证/人工。 */
+    val dateSource: String get() = when {
+        dateFromBoard -> "board"
+        dateSingleVote -> "single"
+        else -> ""
+    }
 }
 
 /** 带画面中心点的观测值，坐标为原图像素。 */
@@ -51,14 +62,22 @@ data class BoardScanState(
     val intrinsicMaterial: Map<String, String> = emptyMap(),
     val intrinsicDate: Map<String, String> = emptyMap(),
     val intrinsicEan: Map<String, String> = emptyMap(),
-    /** 整板日期票池：所有 OCR/条码日期候选（不分台），共识传播判定用。 */
-    val boardDateVotes: Map<String, Int> = emptyMap(),
+    /** 整板日期票池（按台计数）：日期 -> 证据过该日期的台 SN 集合。
+     *  同一台对同一日期只计一票——第一台停两帧刷出两票就传播整组是
+     *  vc64 自查的自封口根源（2026-12-23 修）。归属取同帧最近 SN 锚点
+     *  （关联间隔不够投不了字段票的日期也记归属，作 rival 证据挡传播）；
+     *  同帧无锚点的日期无法归台、不进池（重复帧会刷票）。 */
+    val boardDateUnits: Map<String, Set<String>> = emptyMap(),
     /** 最近一次有进展（新台或新字段定下）的时刻，稳定期判定用。 */
     val lastProgressAt: Long = 0L,
 ) {
     val completeCount: Int get() = units.count { it.isComplete }
     val pendingCount: Int get() = units.count { !it.isComplete }
     val boardDateCount: Int get() = units.count { it.dateFromBoard }
+    val singleDateCount: Int get() = units.count { it.dateSingleVote }
+    val weakDateCount: Int get() = units.count { it.dateWeak }
+    /** 票池按台票数（日期 -> 台数），界面/诊断用。 */
+    val boardDateVotes: Map<String, Int> get() = boardDateUnits.mapValues { it.value.size }
 }
 
 object BoardScanClassifier {
@@ -211,6 +230,14 @@ object BoardScanClassifier {
         // ---- 位置关联投票 ----
         // 同帧同台同字段同值只计一票（防同值多候选在一帧刷票）。
         val castThisFrame = mutableSetOf<Triple<String, String, String>>()
+        // 日期票池按台归属：最近锚点在关联距离内即记该台证据过此日期
+        // （集合去重，同一台停多少帧都只一票）；间隔不够投不了字段票的
+        // 日期也记——它正是这台可能异日期的 rival 证据，传播时要挡。
+        val boardDateUnits = state.boardDateUnits
+            .mapValues { it.value.toMutableSet() }.toMutableMap()
+        intrinsicDate.forEach { (sn, d) ->
+            boardDateUnits.getOrPut(d) { mutableSetOf() } += sn
+        }
         if (anchors.isNotEmpty()) {
             for ((field, value, pos) in candidates) {
                 val ranked = anchors
@@ -218,6 +245,9 @@ object BoardScanClassifier {
                     .sortedBy { it.second }
                 val (nearest, d1) = ranked.first()
                 if (d1 > diag * MAX_DIST_RATIO) continue
+                if (field == "date") {
+                    boardDateUnits.getOrPut(value) { mutableSetOf() } += nearest.sn
+                }
                 if (ranked.size > 1) {
                     val d2 = ranked[1].second
                     // 日期只在印字里、位置离 SN 锚点远，1.4 倍间隔在密集板上
@@ -235,21 +265,16 @@ object BoardScanClassifier {
             }
         }
 
-        // 整板日期票池：日期候选不分台全记（同帧同值同位置去重，防
-        // classify 与行内提取对同一行重复计数）。关联投不出去的日期
-        // 也进池——共识传播靠它判断整板日期是否一致。
-        val boardDateVotes = state.boardDateVotes.toMutableMap()
-        candidates.filter { it.first == "date" }
-            .distinctBy { Triple(it.second, it.third.cx.toInt(), it.third.cy.toInt()) }
-            .forEach { boardDateVotes[it.second] = (boardDateVotes[it.second] ?: 0) + 1 }
-
         // ---- 重建每台字段（定下/待确认） ----
         val prevBySn = state.units.associateBy { it.sn }
         val units = knownSns.map { sn ->
-            fun decided(field: String, intrinsic: String?): Pair<String, Boolean> {
-                if (!intrinsic.isNullOrBlank()) return intrinsic to false
+            // 返回 (值, 待确认, 一票弱证据)。一票定只对日期成立且标弱：
+            // 后来 rival 一票打平退回待确认、rival 两票反超改判强证据，
+            // 一票误读不封口（每帧重算）。
+            fun decided(field: String, intrinsic: String?): Triple<String, Boolean, Boolean> {
+                if (!intrinsic.isNullOrBlank()) return Triple(intrinsic, false, false)
                 val box = votes[sn]?.get(field).orEmpty()
-                if (box.isEmpty()) return "" to false
+                if (box.isEmpty()) return Triple("", false, false)
                 val sorted = box.entries.sortedByDescending { it.value }
                 val top = sorted.first()
                 val strictTop = sorted.size == 1 || sorted[1].value < top.value
@@ -258,34 +283,40 @@ object BoardScanClassifier {
                 // 定下 + 票池 ≥80%，鸡生蛋要等很多轮 OCR。日期已过 202x +
                 // 真实日历校验，无 rival 时一票即定；后来出现 rival 打平自动
                 // 退回待确认、反超改判（每帧重算，不粘住），误填能自纠。
-                val enough = top.value >= CONFIRM_VOTES ||
-                    (field == "date" && sorted.size == 1)
-                return if (enough && strictTop) top.key to false
-                else "" to true
+                val singleVote = field == "date" && sorted.size == 1 &&
+                    top.value < CONFIRM_VOTES
+                val enough = top.value >= CONFIRM_VOTES || singleVote
+                return if (enough && strictTop) Triple(top.key, false, singleVote)
+                else Triple("", true, false)
             }
-            val (material, matPending) = decided("material", intrinsicMat[sn])
-            val (date, datePending) = decided("date", intrinsicDate[sn])
-            val (ean, _) = decided("ean69", intrinsicEan[sn])
-            val (model, _) = decided("model", null)
+            val (material, matPending, _) = decided("material", intrinsicMat[sn])
+            val (date, datePending, dateSingle) = decided("date", intrinsicDate[sn])
+            val (ean, _, _) = decided("ean69", intrinsicEan[sn])
+            val (model, _, _) = decided("model", null)
             val pending = mutableSetOf<String>()
             if (matPending) pending += "material"
             if (datePending) pending += "date"
-            BoardUnit(sn, material, date, ean, model, pending)
+            BoardUnit(sn, material, date, ean, model, pending,
+                dateSingleVote = dateSingle && date.isNotBlank())
         }.sortedBy { prevBySn[it.sn]?.let { _ -> state.units.indexOfFirst { u -> u.sn == it.sn } } ?: Int.MAX_VALUE }
 
         // ---- 整板日期共识传播 ----
         // 日期只在印字里，密集板上就近关联常因等距被拒，逐台定不下；
-        // 同物料组已有 ≥1 台日期定下且全一致、整板日期票池同值严格最高
-        // 且过半（≥2 票），判这组日期一致，补给组内日期未定的台并标
-        // dateFromBoard（门槛 2026-12-22 下调：原 ≥2 台+≥3 票+≥80% 要等
-        // 很多轮 OCR，用户报整板日期等很久）。任一台后来定下不同日期
+        // 同物料组已有 ≥1 台日期定下且全一致（组内任一台定下异日期整组
+        // 不传播，混日期不整组误补）、整板日期票池同值按台计 ≥2 台且
+        // 严格最高过半，判这组日期一致，补给组内日期未定的台并标
+        // dateFromBoard 弱证据（黄标+保存确认）。任一台后来定下不同日期
         // （本台定下优先于传播）或票池不再过半，共识失效自动撤回
         // （每帧重算，不粘住）。只在同物料组内传播，异物料台不沾。
-        val poolTotal = boardDateVotes.values.sum()
-        val poolTop = boardDateVotes.entries.sortedByDescending { it.value }.firstOrNull()
+        // 本台已有 rival 待确认（两日期候选竞争）或票池里有本台异日期
+        // 证据的台不接受传播——真实日期还没测出来，不能被共识抹掉
+        // 待确认、标已齐出焦点队列（vc64 自查自封口，2026-12-23 修）。
+        val poolCounts = boardDateUnits.mapValues { it.value.size }
+        val poolTotal = poolCounts.values.sum()
+        val poolTop = poolCounts.entries.sortedByDescending { it.value }.firstOrNull()
         val poolOk = poolTop != null && poolTop.value >= 2 && poolTotal > 0 &&
             poolTop.value * 2 > poolTotal &&
-            boardDateVotes.values.count { it == poolTop.value } == 1
+            poolCounts.values.count { it == poolTop.value } == 1
         val unitsFinal = if (!poolOk) units else {
             val consensusByMaterial = units
                 .filter { it.materialCode.isNotBlank() && it.productionDate.isNotBlank() }
@@ -295,11 +326,16 @@ object BoardScanClassifier {
                 }
                 .keys
             if (consensusByMaterial.isEmpty()) units else units.map { u ->
-                if (u.productionDate.isBlank() && u.materialCode in consensusByMaterial) {
+                val hasRivalEvidence = boardDateUnits.any { (d, sns) ->
+                    d != poolTop!!.key && u.sn in sns
+                }
+                if (u.productionDate.isBlank() && u.materialCode in consensusByMaterial &&
+                    "date" !in u.pendingFields && !hasRivalEvidence
+                ) {
                     u.copy(
                         productionDate = poolTop!!.key,
-                        pendingFields = u.pendingFields - "date",
                         dateFromBoard = true,
+                        dateSingleVote = false,
                     )
                 } else u
             }
@@ -319,7 +355,7 @@ object BoardScanClassifier {
             intrinsicMaterial = intrinsicMat,
             intrinsicDate = intrinsicDate,
             intrinsicEan = intrinsicEan,
-            boardDateVotes = boardDateVotes,
+            boardDateUnits = boardDateUnits,
             lastProgressAt = if (progressed) nowMs else state.lastProgressAt,
         )
     }

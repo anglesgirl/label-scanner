@@ -98,8 +98,18 @@ class SingleInboundActivity : AppCompatActivity() {
     private data class BoardRow(
         var sn: String, var material: String, var date: String,
         var ean69: String, var model: String, var pending: String,
-        var dateFromBoard: Boolean = false,
-    )
+        /** 日期来源：board=整板共识，single=一票定，空=实测多票/自证/人工（强证据）。 */
+        var dateSource: String = "",
+    ) {
+        val dateWeak: Boolean get() = dateSource == "board" || dateSource == "single"
+        /** 证据强度：强证据 3 > 一票实测 2 > 共识传播 1 > 无日期 0。重扫覆盖按此比。 */
+        val dateStrength: Int get() = when {
+            date.isBlank() -> 0
+            dateSource == "board" -> 1
+            dateSource == "single" -> 2
+            else -> 3
+        }
+    }
     private val boardRows = mutableListOf<BoardRow>()
     private lateinit var llBoardList: LinearLayout
 
@@ -112,7 +122,7 @@ class SingleInboundActivity : AppCompatActivity() {
             val f = row.split("\t")
             if (f.size < 6 || f[0].isBlank()) continue
             var material = f[1]; val date = f[2]; val ean = f[3]; var model = f[4]
-            var pending = f[5]; val dateFromBoard = f.getOrNull(6) == "board"
+            var pending = f[5]; val dateSource = f.getOrNull(6).orEmpty()
             if (ean.isNotBlank()) {
                 val entry = lookup69().lookupEntry(ean)
                 if (entry != null) {
@@ -126,23 +136,38 @@ class SingleInboundActivity : AppCompatActivity() {
             }
             val existing = boardRows.firstOrNull { it.sn == f[0] }
             if (existing == null) {
-                boardRows += BoardRow(f[0], material, date, ean, model, pending, dateFromBoard); added++
+                boardRows += BoardRow(f[0], material, date, ean, model, pending, dateSource); added++
             } else {
                 // 重扫同一板：新值补旧空缺，已定字段不被空值冲掉。
+                // 日期按证据强度覆盖（vc66 修自封口）：实测多票推翻一票/共识，
+                // 一票实测推翻共识；同强度不同日期分不清谁对，保留旧值并标
+                // 待确认拦截保存，点卡人工定；弱证据不冲强证据。
                 if (existing.material.isBlank()) existing.material = material
-                if (date.isNotBlank() && (existing.date.isBlank() ||
-                        (existing.dateFromBoard && !dateFromBoard))) {
-                    existing.date = date; existing.dateFromBoard = dateFromBoard
+                var dateConflict = false
+                if (date.isNotBlank()) {
+                    val newStrength = when (dateSource) {
+                        "board" -> 1; "single" -> 2; else -> 3
+                    }
+                    when {
+                        existing.date.isBlank() || newStrength > existing.dateStrength -> {
+                            existing.date = date; existing.dateSource = dateSource
+                        }
+                        date == existing.date -> Unit // 同值保留更强来源标记
+                        newStrength == existing.dateStrength -> dateConflict = true
+                    }
                 }
                 if (existing.ean69.isBlank()) existing.ean69 = ean
                 if (existing.model.isBlank()) existing.model = model
-                existing.pending = pending
+                existing.pending = listOf(pending, if (dateConflict) "日期重扫不一致" else "")
+                    .filter { it.isNotBlank() }.joinToString(",")
             }
         }
         rebuildBoardList()
         val incomplete = boardRows.count { it.material.isBlank() }
+        val weakDates = boardRows.count { it.dateWeak }
         tvStatus.text = "✅ 整板扫回 ${rows.size} 台（新增 $added 台，共 ${boardRows.size} 台）" +
             (if (incomplete > 0) "\n⚠️ $incomplete 台物料待确认，点行修正或靠近再扫一遍整板" else "") +
+            (if (weakDates > 0) "\n🟨 $weakDates 台日期是共识/一票弱证据（黄卡），保存前会弹确认，靠近再扫可坐实" else "") +
             "\n保存时按台入库（同物料+日期分组计数量）"
         updateSaveButton()
     }
@@ -753,6 +778,7 @@ class SingleInboundActivity : AppCompatActivity() {
             " · 待确认 $pendingCount 台" +
             " · 物料 ${boardRows.map { it.material }.filter { it.isNotBlank() }.distinct().size} 种" +
             " · 日期 ${boardRows.map { it.date }.filter { it.isNotBlank() }.distinct().size} 种" +
+            (if (boardRows.any { it.dateWeak }) " · 🟨日期待核 ${boardRows.count { it.dateWeak }} 台" else "") +
             "（点卡可修正）"
         title.setTextColor(cc(if (pendingCount > 0) R.color.ls_err else R.color.ls_text_dim))
         llBoardList.visibility = if (boardRows.isEmpty()) android.view.View.GONE else android.view.View.VISIBLE
@@ -760,12 +786,18 @@ class SingleInboundActivity : AppCompatActivity() {
         for ((index, row) in boardRows.withIndex()) {
             val view = LayoutInflater.from(this).inflate(R.layout.item_board_row, llBoardList, false)
             val isPending = row.material.isBlank() || row.date.isBlank() || row.pending.isNotBlank()
+            // 红=待确认不能直接存；黄=日期弱证据（共识/一票）可存但保存前弹确认。
             if (isPending) view.setBackgroundColor(cc(R.color.ls_err_bg))
+            else if (row.dateWeak) view.setBackgroundColor(cc(R.color.ls_warn_bg))
             view.findViewById<TextView>(R.id.tvBoardSn).text = "${index + 1}. ${row.sn}"
             view.findViewById<TextView>(R.id.tvBoardFields).text =
                 "物料 ${row.material.ifBlank { "待确认" }} · 日期 " +
                 (if (row.date.isBlank()) "待确认"
-                 else row.date + if (row.dateFromBoard) "（整板共识）" else "") +
+                 else row.date + when (row.dateSource) {
+                     "board" -> "（整板共识·待核）"
+                     "single" -> "（一票·待核）"
+                     else -> ""
+                 }) +
                 "\n型号 ${row.model.ifBlank { "—" }} · 69码 ${row.ean69.ifBlank { "—" }}"
             val tvPending = view.findViewById<TextView>(R.id.tvBoardPending)
             if (isPending) {
@@ -774,7 +806,14 @@ class SingleInboundActivity : AppCompatActivity() {
                 if (row.material.isBlank()) reasons += "物料待确认"
                 if (row.date.isBlank()) reasons += "日期待确认"
                 if (row.pending.contains("69不一致")) reasons += "69与物料不一致"
+                if (row.pending.contains("日期重扫不一致")) reasons += "日期重扫不一致"
                 tvPending.text = "⚠️ " + reasons.joinToString(" · ") + "，点卡修正"
+            } else if (row.dateWeak) {
+                tvPending.visibility = android.view.View.VISIBLE
+                tvPending.setTextColor(cc(R.color.ls_warn))
+                tvPending.text = "🟨 日期" +
+                    (if (row.dateSource == "board") "整板共识补的、非本台实测" else "只测到一票") +
+                    "，保存前请核对（靠近再扫可坐实）"
             }
             view.setOnClickListener { editBoardRow(index) }
             view.findViewById<Button>(R.id.btnDelBoard).setOnClickListener {
@@ -799,7 +838,7 @@ class SingleInboundActivity : AppCompatActivity() {
             .setView(box)
             .setPositiveButton("保存") { _, _ ->
                 row.material = CandidateNormalizer.normalize(etMat.text.toString().trim(), "material")
-                row.date = etDt.text.toString().trim(); row.dateFromBoard = false
+                row.date = etDt.text.toString().trim(); row.dateSource = "" // 人工定 = 强证据
                 row.model = etModel.text.toString().trim()
                 row.ean69 = etEan.text.toString().trim()
                 // 69 互查：物料空则反查补，型号空则补型号，不一致标待确认不覆盖。
@@ -832,16 +871,43 @@ class SingleInboundActivity : AppCompatActivity() {
     private fun saveBoardRows() {
         val tray = etTrayCode.text.toString().trim()
         if (tray.isEmpty()) { Toast.makeText(this, "托盘号必填（扫描或输入托盘码）", Toast.LENGTH_SHORT).show(); return }
-        val ready = boardRows.filter { it.material.isNotBlank() }
-        if (ready.isEmpty()) {
-            Toast.makeText(this, "整板台物料都待确认，先点行修正或再扫一遍", Toast.LENGTH_LONG).show(); return
+        // 日期重扫不一致的台不存（同强度两日期分不清），留在列表点卡人工定。
+        val ready = boardRows.filter {
+            it.material.isNotBlank() && !it.pending.contains("日期重扫不一致")
         }
+        if (ready.isEmpty()) {
+            Toast.makeText(this, "整板台都待确认，先点行修正或再扫一遍", Toast.LENGTH_LONG).show(); return
+        }
+        // 弱证据日期（共识传播/一票定）保存前弹确认逐台列 SN+日期+来源；
+        // 取消则整批不保存、列表原样保留（最稳妥，不做部分保存免得
+        // 数量分组口径对不上），确认才按原逻辑整批存。
+        val weak = ready.filter { it.dateWeak }
+        if (weak.isNotEmpty()) {
+            val lines = weak.joinToString("\n") { row ->
+                "${row.sn}  日期 ${row.date}（${if (row.dateSource == "board") "整板共识" else "一票定"}）"
+            }
+            AlertDialog.Builder(this)
+                .setTitle("🟨 ${weak.size} 台日期待核，确认保存？")
+                .setMessage("以下日期不是本台多票实测，可能误填，请核对：\n\n$lines" +
+                    "\n\n取消则整批不保存，可靠近标签再扫一遍坐实，或点黄卡人工改。")
+                .setPositiveButton("确认无误，保存") { _, _ -> persistBoardRows(ready, tray) }
+                .setNegativeButton("取消，不保存", null)
+                .show()
+            return
+        }
+        persistBoardRows(ready, tray)
+    }
+
+    private fun persistBoardRows(ready: List<BoardRow>, tray: String) {
         val groups = ready.groupBy { listOf(it.material, it.date, it.ean69, it.model) }
         val records = ready.map { row ->
             LabelResult(
                 materialCode = row.material, productionDate = row.date, serialNumber = row.sn,
                 quantity = groups[listOf(row.material, row.date, row.ean69, row.model)]?.size ?: 1,
                 ean69 = row.ean69, model = row.model, trayCode = tray,
+                recognitionNote = if (row.dateWeak)
+                    "日期来源：${if (row.dateSource == "board") "整板共识" else "一票定"}，用户保存前已确认"
+                else "",
             )
         }
         DbExecutor.run({
@@ -859,7 +925,7 @@ class SingleInboundActivity : AppCompatActivity() {
                 boardRows.removeAll(ready.toSet())
                 rebuildBoardList(); updateSaveButton()
                 tvStatus.text = "✅ 整板已保存 $saved 台（托盘 $tray）" +
-                    (if (left > 0) "\n⚠️ $left 台物料待确认未保存，留在列表里补" else "")
+                    (if (left > 0) "\n⚠️ $left 台待确认未保存，留在列表里补" else "")
                 Toast.makeText(this@SingleInboundActivity, "已保存 $saved 台", Toast.LENGTH_SHORT).show()
             }.onFailure {
                 Toast.makeText(this@SingleInboundActivity, "保存失败：${it.message}", Toast.LENGTH_SHORT).show()
