@@ -184,7 +184,9 @@ class LiveScanActivity : AppCompatActivity() {
 
     /** 整箱直播模式：累计分类 SN/箱号，够 QTY 才自动回（见 BoxScanClassifier）。 */
     private var boxScanMode = false
-    private var boxState = com.anglesgirl.labelscanner.model.BoxScanState()
+    @Volatile private var boxState = com.anglesgirl.labelscanner.model.BoxScanState()
+    /** 整箱分块轮转游标：每帧只跑几块补漏，跨帧覆盖全部（见 decodeTiledStaged）。 */
+    private var boxTileCursor = 0
     /** 整箱直播已上报过的码（zxing 线程 + ML Kit 回调线程，访问须 synchronized）。 */
     private val boxReportedCodes = mutableSetOf<String>()
     /**
@@ -1053,6 +1055,62 @@ class LiveScanActivity : AppCompatActivity() {
         zxingPool.execute {
             try {
                 if (generation != cameraGeneration) return@execute
+                // 整箱直播分阶段解码（2026-12-23 CPJ3000 真机扫得吃力、6/8 半天
+                // 不齐；昨天 TL 型标签同模式却快）：旧路每帧整帧+11 块分块全跑完
+                // 才上报，4K 帧分块放大到 6144，单帧数秒，busy 期间新帧全丢，
+                // 漏的码等不到被处理的清晰帧。离线模拟验证：整帧原尺寸+缩到
+                // 1920 宽并集即 8/8 全齐（约 0.5 秒），分块全跑约 11 秒。
+                // 新路：整帧 1x → 缩 1920 → 缩 1280，每阶段解完立即上报新码、
+                // SN 够 QTY 立即停；仍不够才分块补漏（限 2560、每帧轮转 4 块、
+                // 逐块上报）。整帧三阶段全灭（TL-410X 型）时分块全跑不抽稀。
+                if (boxScanMode) {
+                    val acc = linkedSetOf<String>()
+                    fun report(codes: List<String>) {
+                        acc.addAll(codes)
+                        val fresh = codes.distinct().filter {
+                            synchronized(boxReportedCodes) { boxReportedCodes.add(it) }
+                        }
+                        if (fresh.isNotEmpty()) {
+                            if (Diag.enabled) {
+                                Diag.event("scan_zxing_box", mapOf(
+                                    "found" to fresh.size,
+                                    "all" to fresh.joinToString(" | ").take(260),
+                                ))
+                            }
+                            runOnUiThread {
+                                if (generation == cameraGeneration && activityResumed) {
+                                    onCodesCollected(fresh.map { TypedCode(it, false, 0) })
+                                }
+                            }
+                        }
+                    }
+                    fun enough(): Boolean {
+                        val qty = boxState.qty
+                        if (qty <= 0) return false
+                        val all = synchronized(boxReportedCodes) { boxReportedCodes.toList() }
+                        val s = com.anglesgirl.labelscanner.model.BoxScanClassifier.accumulate(
+                            com.anglesgirl.labelscanner.model.BoxScanState(qty = qty),
+                            all, emptyList(),
+                        )
+                        return s.serialNumbers.size >= qty
+                    }
+                    report(ZxingDecoder.decode(bmp, 1f))
+                    if (!enough() && bmp.width > 2200) {
+                        report(ZxingDecoder.decodeDownscaled(bmp, 1920))
+                    }
+                    if (!enough() && bmp.width > 1500) {
+                        report(ZxingDecoder.decodeDownscaled(bmp, 1280))
+                    }
+                    if (!enough()) {
+                        val budget = if (acc.isEmpty()) ZxingDecoder.tileCount else 4
+                        boxTileCursor = ZxingDecoder.decodeTiledStaged(
+                            bmp, boxTileCursor, budget,
+                            onCodes = { report(it) },
+                            stopWhen = { enough() },
+                        )
+                    }
+                    return@execute
+                }
                 // 放大倍数按模式区分（见 ZxingDecoder.decode 的注释）：
                 // 普通模式用 1x —— 分析帧已是 1920×1080，一维条码像素充足；放大 3x
                 // 到 5760×3240 会让单次解码 1~3 秒（实测"要举很久"就是这个原因），
@@ -1095,13 +1153,8 @@ class LiveScanActivity : AppCompatActivity() {
                     wantIntegrated -> ZxingDecoder.decodeUnionUntil(bmp) { codes ->
                         codes.any { IntegratedCode.isPayload(it) }
                     }.ifEmpty { ZxingDecoder.decodeTiled(bmp) }.map { it to null }
-                    // 整箱直播必须整帧 1x + 分块**并集**（2026-12-19 TL-410X 真机：
-                    // 1x 先解出 5 个 SN 后 ifEmpty 永不触发分块，剩下 5 个 SN 和
-                    // 箱号 CA 码永远没机会；箱号只在半幅 1x 解出、放大即丢，
-                    // decodeTiled 已含半幅 1x，并集不能丢）。分块慢靠 busy 自然抽帧，
-                    // SN 跨帧累计去重，不怕单帧不全。
-                    boxScanMode -> (ZxingDecoder.decode(bmp, 1f) + ZxingDecoder.decodeTiled(bmp))
-                        .distinct().map { it to null }
+                    // 整箱直播走上面的分阶段解码（整帧→缩图→分块补漏，逐阶段
+                    // 上报），不进这个 when。
                     // 整板直播要位置做按台关联：渐进 + 分块并集（同值不同位置都保留，
                     // 每台标签上都有自己的物料码，distinct 按值会把别台的候选吞掉）。
                     // 分块一轮 11 次解码每帧全跑会抢光 CPU，OCR 轮次被拖慢、
@@ -1737,7 +1790,19 @@ class LiveScanActivity : AppCompatActivity() {
     private fun maybeRunBoxMlkit(bmp: Bitmap, rotationDegrees: Int, generation: Int) {
         if (!boxMlkitBusy.compareAndSet(false, true)) return
         val copy = runCatching {
-            bmp.copy(bmp.config ?: Bitmap.Config.ARGB_8888, false)
+            val full = bmp.copy(bmp.config ?: Bitmap.Config.ARGB_8888, false)
+            // 整箱 ML Kit 只取码值不要位置：4K 原帧复制+处理白费 CPU，与
+            // zxing/OCR 抢核。最长边限 2560（整板要位置坐标，保持原帧）。
+            val longest = maxOf(full.width, full.height)
+            if (!boardScanMode && longest > 2560) {
+                val ratio = 2560f / longest
+                Bitmap.createScaledBitmap(
+                    full,
+                    (full.width * ratio).toInt().coerceAtLeast(1),
+                    (full.height * ratio).toInt().coerceAtLeast(1),
+                    true,
+                ).also { if (it !== full) full.recycle() }
+            } else full
         }.getOrNull()
         if (copy == null) {
             boxMlkitBusy.set(false)

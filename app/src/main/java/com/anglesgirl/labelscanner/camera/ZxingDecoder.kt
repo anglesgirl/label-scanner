@@ -279,20 +279,33 @@ object ZxingDecoder {
         return decodeOnce(ImageEnhance.binarize(original), scale)
     }
 
-    /** 单次解码（无增强），scale 同上。 */
-    private fun decodeOnce(original: Bitmap, scale: Float): List<String> {
+    /**
+     * 缩小整帧解码（2026-12-23 CPJ3000 整箱真机：8 个短 SN 右侧密集排列，
+     * 条码高小、行距紧。离线用真机截图模拟 4K 帧验证：整帧原尺寸解 7/8，
+     * 整帧缩到 1920 宽解出缺的那个、并集 8/8 全齐且只要约 0.5 秒；原分块
+     * 11 块全跑要约 11 秒（桌面模拟，手机更慢）且全跑完才上报——帧周期被
+     * 拖到秒级，busy 期间新帧全丢，漏的 2 个迟迟等不到一张被处理的清晰帧。
+     * 缩小改变检测尺度，矮条码反而更容易被定位，tryDownscale 内部多尺度
+     * 替代不了这一步（实测并集才全）。targetWidth >= 原宽时等同 1x。 */
+    fun decodeDownscaled(original: Bitmap, targetWidth: Int): List<String> {
+        if (original.width <= targetWidth) return decodeOnce(original, 1f)
+        return decodeOnce(original, targetWidth.toFloat() / original.width)
+    }
+
+    /** 单次解码（无增强），scale 同上；scale < 1 为缩小。maxDim 限缩放后最长边。 */
+    private fun decodeOnce(original: Bitmap, scale: Float, maxDim: Int = MAX_DIM): List<String> {
         if (original.width < 10 || original.height < 10) return emptyList()
         return try {
             var w = original.width
             var h = original.height
             var scaled = original
-            if (scale > 1f) {
-                w = (original.width * scale).toInt()
-                h = (original.height * scale).toInt()
-                // 大图保护：放大后最长边超过上限则等比收(防 3x 大图 OOM)
-                val maxDim = maxOf(w, h)
-                if (maxDim > MAX_DIM) {
-                    val ratio = MAX_DIM.toFloat() / maxDim
+            if (scale != 1f) {
+                w = (original.width * scale).toInt().coerceAtLeast(1)
+                h = (original.height * scale).toInt().coerceAtLeast(1)
+                // 大图保护：缩放后最长边超过上限则等比收(防 3x 大图 OOM)
+                val longest = maxOf(w, h)
+                if (longest > maxDim) {
+                    val ratio = maxDim.toFloat() / longest
                     w = (w * ratio).toInt().coerceAtLeast(1)
                     h = (h * ratio).toInt().coerceAtLeast(1)
                 }
@@ -389,6 +402,43 @@ object ZxingDecoder {
             tile.recycle()
         }
         return acc.toList()
+    }
+
+    /** 分块总数（整箱轮转分块用，见 decodeTiledStaged）。 */
+    val tileCount: Int get() = tileSpecs(8, 8).size
+
+    /**
+     * 整箱分块补漏（2026-12-23 CPJ3000 慢扫教训）：分块只作补漏、不再每帧
+     * 11 块全跑。① 每块缩放后最长边限 2560（原 6144：4K 帧四分块原生已
+     * 2400 宽，放大到 6144 纯插值无新信息，单块桌面模拟 1.5~2 秒）；
+     * ② 每帧只跑 [tileBudget] 块、从 [startTile] 轮转，3 帧覆盖全部 11 块，
+     * 帧周期降下来才有更多清晰帧被处理；③ 每块解完立即回调上报、够数
+     * （[stopWhen]）立即停，不等整轮跑完。整帧全灭时调用方传 budget=全部，
+     * 保持旧行为（TL-410X 整帧解不出只能靠分块）。
+     * 返回下一帧的起始块序号。
+     */
+    fun decodeTiledStaged(
+        original: Bitmap,
+        startTile: Int,
+        tileBudget: Int,
+        onCodes: (List<String>) -> Unit,
+        stopWhen: () -> Boolean,
+    ): Int {
+        if (original.width < 40 || original.height < 40) return startTile
+        val specs = tileSpecs(original.width, original.height)
+        var idx = ((startTile % specs.size) + specs.size) % specs.size
+        var ran = 0
+        while (ran < tileBudget && !stopWhen()) {
+            val (rect, scale) = specs[idx]
+            val (x, y, x2, y2) = rect
+            val tile = Bitmap.createBitmap(original, x, y, x2 - x, y2 - y)
+            val codes = decodeOnce(tile, scale, maxDim = 2560)
+            tile.recycle()
+            if (codes.isNotEmpty()) onCodes(codes)
+            idx = (idx + 1) % specs.size
+            ran++
+        }
+        return idx
     }
 
     /** 分块解码带位置（pickMode 定格点选兜底）：矩形坐标还原到原图。 */

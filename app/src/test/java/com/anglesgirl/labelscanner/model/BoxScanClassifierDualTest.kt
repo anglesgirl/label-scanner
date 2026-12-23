@@ -109,6 +109,37 @@ class BoxScanClassifierDualTest {
     }
 
     @Test
+    fun cpj3000_20261223_eightShortSn_dualSap() {
+        // 2026-12-23 真机 CPJ3000：8 个短 SN（VA1RV001xx，只共享前 8 位
+        // VA1RV001）右侧密集排列，整箱扫到 6/8 半天不齐——判定层没问题，
+        // 是解码帧周期太长（见 LiveScanActivity 分阶段解码）。双 SAP：
+        // 贴纸码 308649300001 进物料、印制 SAP 301603100201 进第二编码，
+        // 用户确认没错，勿改判定。分两批累计模拟跨帧补齐。
+        val sns = listOf(
+            "VA1RV00168", "VA1RV0018B", "VA1RV0017G", "VA1RV0017N",
+            "VA1RV0017P", "VA1RV0018G", "VA1RV0017U", "VA1RV0017L",
+        )
+        val ocr = listOf(
+            "MODEL", "CPJ3000", "PO#", "XDA_P20260924001", "SO#", "5003099060",
+            "QTY.", "8 PCS", "SAP.", "301603100201", "DATE", "2026.12.19",
+        )
+        var s = BoxScanClassifier.accumulate(
+            BoxScanState(),
+            listOf("308649300001", "6936358094955", "PM016DP10070061") + sns.take(6),
+            ocr,
+        )
+        assertEquals(6, s.serialNumbers.size)
+        assertTrue(!s.isComplete)
+        s = BoxScanClassifier.accumulate(s, sns.drop(6), emptyList())
+        assertEquals("308649300001", s.materialCode)
+        assertEquals("301603100201", s.secondMaterialCode)
+        assertEquals(8, s.serialNumbers.size)
+        assertEquals("PM016DP10070061", s.boxCode)
+        assertEquals("20261219", s.productionDate)
+        assertTrue(s.isComplete)
+    }
+
+    @Test
     fun extractQty_fromOcrText() {
         assertEquals(8, BoxScanClassifier.extractQty("MODEL CPJ3000\nQTY. 8 PCS\nSAP. 301603100201"))
         assertEquals(8, BoxScanClassifier.extractQty("QTY.\n8 PCS"))
