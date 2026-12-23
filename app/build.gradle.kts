@@ -11,8 +11,8 @@ android {
         applicationId = "com.anglesgirl.labelscanner"
         minSdk = 26
         targetSdk = 36
-        versionCode = 67
-        versionName = "0.1.59-box-soften"
+        versionCode = 68
+        versionName = "0.1.60-pantum"
         ndk {
             abiFilters += setOf("arm64-v8a")
         }

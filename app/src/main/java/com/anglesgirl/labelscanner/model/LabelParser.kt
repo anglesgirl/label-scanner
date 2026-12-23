@@ -130,10 +130,48 @@ object LabelParser {
             v.any { it.isLetter() }
         ) return "box" to v
 
+        // Pantum 单台标签 Code39 前缀（2026-12-23 CP2200DW 实图离线解码）：
+        // 1P+零件号 / P+供应商码 / 4L+产地 不是物料也不是 SN，明确忽略，
+        // 否则 1P303020097301 这类混合码抢进 SN 框、零件号抢物料框。
+        if (Regex("^1P\\d{10,12}$").matches(v)) return "ignore" to v
+        if (Regex("^P\\d{2}[A-Z]{2}\\d{3}$").matches(v)) return "ignore" to v
+        if (Regex("^4L[A-Z]{2}$").matches(v)) return "ignore" to v
+        // S+序列号：剥前缀才是真 SN（S150031513CC9N → 150031513CC9N）。
+        // 只认 S 后紧跟数字，SCAG… 这类 S+字母的真 SN 不受影响。
+        Regex("^S(\\d[A-Za-z0-9]{5,29})$").matchEntire(v)?.let { return "sn" to it.groupValues[1] }
+        // Data Matrix 复合码 P..$S..$4L..$23S..$：抽 S 段当 SN。
+        if (v.contains('$')) {
+            for (seg in v.split('$')) {
+                Regex("^S(\\d[A-Za-z0-9]{5,29})$").matchEntire(seg.trim())
+                    ?.let { return "sn" to it.groupValues[1] }
+            }
+            return null
+        }
+
         // SN：字母数字混合
         if (SN_MIX.matcher(v).matches() && v.any { it.isLetter() }) return "sn" to v
 
         return null
+    }
+
+    /**
+     * Pantum/Code39 前缀标签上下文：同帧出现 1P/P/4L 前缀码、DM 复合码，
+     * 或 OCR 读到 Pantum/Serial Number/MAC 字样。这类标签 SN 只认
+     * S 前缀条码与 Serial Number 行，裸混合码（MAC 条码、内部码）
+     * 一律不进 SN 框——2026-12-23 真机实测 MAC 条码被自动填成序列号。
+     */
+    fun hasPrefixLabelContext(barcodes: List<String>, ocrText: String = ""): Boolean {
+        if (barcodes.any { isPrefixedSerial(it) || classify(it)?.first == "ignore" }) return true
+        return Regex("(?i)Pantum|Serial Number|MAC").containsMatchIn(ocrText)
+    }
+
+    /** 带 S 前缀/DM 复合段的 SN 是标签明示的序列号，优先于裸混合码（MAC/内部码）。 */
+    fun isPrefixedSerial(value: String): Boolean {
+        val v = value.trim()
+        if (Regex("^S\\d[A-Za-z0-9]{5,29}$").matches(v)) return true
+        return v.contains('$') && v.split('$').any {
+            Regex("^S\\d[A-Za-z0-9]{5,29}$").matches(it.trim())
+        }
     }
 
     /**
@@ -154,14 +192,19 @@ object LabelParser {
 
         val result = LabelResult(barcodes = barcodes, ocrText = ocrText)
 
-        // 2. 条码通道：69 码 / SN / 物料 / 日期
+        // 2. 条码通道：69 码 / SN / 物料 / 日期。
+        // 带 S 前缀的明示 SN 在场时，裸混合码（MAC B46DC222C611、内部码
+        // 40NP221150031513CC9N）不许抢 SN 框；值一律用 classify 规范化结果。
+        val prefixContext = hasPrefixLabelContext(barcodes, ocrText)
         for (code in barcodes) {
             val cls = classify(code) ?: continue
             when (cls.first) {
-                "ean" -> if (result.ean69.isEmpty()) result.ean69 = code
-                "box" -> if (result.boxCode.isEmpty()) result.boxCode = code
-                "sn" -> if (result.serialNumber.isEmpty()) result.serialNumber = code
-                "material10", "material11", "material12" -> setMaterialCode(result, code, cls.first)
+                "ean" -> if (result.ean69.isEmpty()) result.ean69 = cls.second
+                "box" -> if (result.boxCode.isEmpty()) result.boxCode = cls.second
+                "sn" -> if (result.serialNumber.isEmpty() &&
+                    (!prefixContext || isPrefixedSerial(code))
+                ) result.serialNumber = cls.second
+                "material10", "material11", "material12" -> setMaterialCode(result, cls.second, cls.first)
                 "date" -> if (result.productionDate.isEmpty()) result.productionDate = cls.second
             }
         }
@@ -231,13 +274,17 @@ object LabelParser {
         for (line in lines) {
             // PO# 订单号行整行跳过（2026-12-21 TL-410X：PO 与 SAP 同为 12 位
             // 末尾 01，先到先得抢物料）；字段名与值分行时下一行裸数字同样跳过。
-            if (Regex("(?i)(?:\\b[PS][O0]\\s*#|采购订单|订单号)").containsMatchIn(line)) {
+            // Pantum 零件号/Supplier/MAC/内部码/产地行同理：零件号 303020097301
+            // 与贴纸物料同为 12 位末尾 01，内部码含 SN 全串，绝不能参与补缺。
+            if (Regex("(?i)(?:\\b[PS][O0]\\s*#|采购订单|订单号|零件号|Part Number|Supplier|MAC|内部使用|Internal Use|Origin|制造于)")
+                    .containsMatchIn(line)
+            ) {
                 pendingPoLine = !line.any { it.isDigit() }
                 continue
             }
             if (pendingPoLine) {
                 pendingPoLine = false
-                if (line.trim().matches(Regex("^\\d{10,12}$"))) continue
+                if (line.trim().matches(Regex("^[A-Za-z0-9:]{6,30}$"))) continue
             }
             applyOcrLine(result, line, lookup69)
         }
@@ -286,6 +333,11 @@ object LabelParser {
 
         // 带标签的行：产品型号/颜色/商品硒鼓/供应商
         when {
+            // Pantum 品牌行即型号（Pantum CP2200DW），无「型号」字样。
+            Regex("(?i)\\bPantum\\s+([A-Za-z0-9][A-Za-z0-9\\-]*)").find(line)?.let { m ->
+                if (result.model.isEmpty()) result.model = m.groupValues[1]
+                return
+            } != null -> Unit
             // 订单号不是物料：10 位订单号常被误认成物料编码，整行跳过不参与补缺。
             line.contains("订单号") -> return
             line.contains("型号") -> {
@@ -316,11 +368,20 @@ object LabelParser {
                 return
             }
             line.contains("S/N", ignoreCase = true) || line.contains("SN", ignoreCase = true) ||
-                line.contains("序列号") -> {
-                val m = Regex("[:：]?\\s*([A-Za-z0-9]{6,30})").find(line.replace("S/N", "SN").replace("s/n", "SN"))
-                // ⚠️ 69 码（EAN13）是商品码不是序列号：S/N 行扫到 69 开头 13 位纯数字 → 不能进 SN
-                if (m != null && result.serialNumber.isEmpty() && !EAN13.matcher(m.groupValues[1]).matches()) {
-                    result.serialNumber = m.groupValues[1]
+                line.contains("序列号") || line.contains("Serial", ignoreCase = true) -> {
+                // 取行内最后一个长词元：`序列号 / Serial Number (S) 150031513CC9N`
+                // 第一个词元是 Serial 本身，旧正则会把 Serial 填进 SN 框。
+                val token = line.split(Regex("[^A-Za-z0-9]+"))
+                    .filter { it.length >= 6 && !it.equals("Serial", true) && !it.equals("Number", true) }
+                    .lastOrNull()
+                // ⚠️ 69 码（EAN13）是商品码不是序列号：S/N 行扫到 69 开头 13 位纯数字 → 不能进 SN。
+                // 标签明示 SN 可顶掉先到的裸 MAC（12 位十六进制）/含 SN 全串的内部码。
+                if (token != null && !EAN13.matcher(token).matches() &&
+                    (result.serialNumber.isEmpty() ||
+                        Regex("^[0-9A-F]{12}$").matches(result.serialNumber) ||
+                        result.serialNumber.contains(token, ignoreCase = true))
+                ) {
+                    result.serialNumber = token
                 }
                 return
             }
@@ -343,7 +404,8 @@ object LabelParser {
                 "date" -> if (result.productionDate.isEmpty()) result.productionDate = cls.second
                 "material10", "material11", "material12" -> setMaterialCode(result, line, cls.first)
                 "box" -> if (result.boxCode.isEmpty()) result.boxCode = line
-                "sn" -> if (result.serialNumber.isEmpty()) result.serialNumber = line
+                "sn" -> if (result.serialNumber.isEmpty() &&
+                    !hasPrefixLabelContext(result.barcodes, result.ocrText)) result.serialNumber = cls.second
             }
         }
     }
@@ -412,7 +474,8 @@ object LabelParser {
                 "material10", "material11", "material12" -> setMaterialCode(result, part, cls.first)
                 "ean" -> if (result.ean69.isEmpty()) result.ean69 = part
                 "box" -> if (result.boxCode.isEmpty()) result.boxCode = part
-                "sn" -> if (result.serialNumber.isEmpty()) result.serialNumber = part
+                "sn" -> if (result.serialNumber.isEmpty() &&
+                    !hasPrefixLabelContext(result.barcodes, result.ocrText)) result.serialNumber = cls.second
             }
         }
     }

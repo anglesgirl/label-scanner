@@ -82,9 +82,9 @@ data class BoardScanState(
 
 object BoardScanClassifier {
 
-    private val PO_LINE = Regex("(?i)(?:\\b[PS][O0]\\s*#|采购订单|订单号)")
+    private val PO_LINE = Regex("(?i)(?:\\b[PS][O0]\\s*#|采购订单|订单号|零件号|Part Number|Supplier|MAC|内部使用|Internal Use|Origin|制造于)")
     private val SAP_LABELED = Regex("(?i)SAP[^0-9]{0,3}(\\d{10,12})")
-    private val MODEL_LINE = Regex("(?i)(?:MODEL|型号)\\s*[:：]?\\s*([A-Za-z0-9][A-Za-z0-9\\-]{2,})")
+    private val MODEL_LINE = Regex("(?i)(?:MODEL|型号|Pantum)\\s*[:：]?\\s*([A-Za-z0-9][A-Za-z0-9\\-]{2,})")
     private val TRAY = Regex("^TP\\d{8}$", RegexOption.IGNORE_CASE)
 
     /** 定字段所需最少票数（关联投票；OCR 小共识也含在内）。 */
@@ -135,6 +135,10 @@ object BoardScanClassifier {
             }
         }
 
+        // Pantum 前缀标签上下文：裸混合码（MAC/内部码）不收台，只认 S 前缀 SN。
+        val prefixContext = LabelParser.hasPrefixLabelContext(
+            barcodes.map { it.value }, ocrLines.joinToString("\n") { it.value }
+        )
         for (b in barcodes) {
             val v = b.value.trim()
             if (v.isEmpty() || TRAY.matches(v)) continue
@@ -154,7 +158,9 @@ object BoardScanClassifier {
             when (val cls = LabelParser.classify(v)) {
                 null -> Unit // 分不清的码不收台、不当候选（采集层已全量拿到，分析层不猜）
                 else -> when (cls.first) {
-                    "sn" -> registerSn(cls.second, b.cx, b.cy)
+                    "sn" -> if (!prefixContext || LabelParser.isPrefixedSerial(v)) {
+                        registerSn(cls.second, b.cx, b.cy)
+                    }
                     "material10", "material11", "material12" ->
                         candidates += Triple("material", LabelParser.normalizeMaterial(cls.second), b)
                     "ean" -> candidates += Triple("ean69", cls.second, b)
@@ -175,7 +181,7 @@ object BoardScanClassifier {
             }
             if (pendingPo) {
                 pendingPo = false
-                if (t.matches(Regex("^\\d{10,12}$"))) continue
+                if (t.matches(Regex("^[A-Za-z0-9:]{6,30}$"))) continue
             }
             // SN 人读行锚点：整行/S/N: 后跟 SN，或行内任一词元与已知 SN
             // 编辑距离 ≤1（长 SN ≤2）且唯一最近。日期只在印字里、锚点全靠
