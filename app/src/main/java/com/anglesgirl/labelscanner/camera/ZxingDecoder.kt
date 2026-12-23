@@ -292,6 +292,48 @@ object ZxingDecoder {
         return decodeOnce(original, targetWidth.toFloat() / original.width)
     }
 
+    /**
+     * 柔化整帧解码（2026-12-23 CPJ3000 真机半分钟只出 2-3/8，vc65 缩图
+     * 阶段仍救不回）：这类标签印刷涨墨——黑条偏粗、窄白缝只剩 2-3px，
+     * 条宽比失真，zxing-cpp 原图/缩图/分块都只解 1-4/8（4 张真机图
+     * 1536~2046 宽离线实测一致）。高斯模糊（核≈宽/300）或中值3+高阈值
+     * 二值化能把条宽比拉回正常，8/8 全解；安卓无现成高斯/中值，用
+     * 「缩一半再放大回」往返两次等效柔化（先归一到 1920 宽保证柔化
+     * 强度与帧尺寸无关），离线同管线 4 图原生全 8/8、模拟 4K 帧 7-8/8，
+     * 箱号/UPC 一并解出。只作整箱并集的一个阶段，解不出不影响其它阶段。
+     */
+    fun decodeSoftened(original: Bitmap): List<String> {
+        if (original.width < 40 || original.height < 40) return emptyList()
+        var cur = original
+        var owned: Bitmap? = null
+        try {
+            if (cur.width > 1920) {
+                val h = (cur.height.toFloat() * 1920 / cur.width).toInt().coerceAtLeast(1)
+                owned = Bitmap.createScaledBitmap(cur, 1920, h, true)
+                cur = owned
+            }
+            repeat(2) {
+                val half = Bitmap.createScaledBitmap(
+                    cur, (cur.width / 2).coerceAtLeast(1), (cur.height / 2).coerceAtLeast(1), true,
+                )
+                val back = Bitmap.createScaledBitmap(half, cur.width, cur.height, true)
+                half.recycle()
+                owned?.recycle()
+                owned = back
+                cur = back
+            }
+            return decodeOnce(cur, 1f)
+        } catch (e: OutOfMemoryError) {
+            Log.w(TAG, "decodeSoftened OOM (input ${original.width}x${original.height}): ${e.message}")
+            return emptyList()
+        } catch (e: Throwable) {
+            Log.w(TAG, "decodeSoftened failed: ${e.message}")
+            return emptyList()
+        } finally {
+            owned?.recycle()
+        }
+    }
+
     /** 单次解码（无增强），scale 同上；scale < 1 为缩小。maxDim 限缩放后最长边。 */
     private fun decodeOnce(original: Bitmap, scale: Float, maxDim: Int = MAX_DIM): List<String> {
         if (original.width < 10 || original.height < 10) return emptyList()

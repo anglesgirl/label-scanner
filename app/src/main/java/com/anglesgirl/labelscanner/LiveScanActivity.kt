@@ -1095,6 +1095,12 @@ class LiveScanActivity : AppCompatActivity() {
                         return s.serialNumbers.size >= qty
                     }
                     report(ZxingDecoder.decode(bmp, 1f))
+                    // 柔化阶段（2026-12-23 CPJ3000 涨墨标签半分钟 2-3/8）：
+                    // 黑条偏粗窄白缝被吃，缩图/分块都救不回，柔化拉回条宽比
+                    // 后 8/8（见 ZxingDecoder.decodeSoftened 离线实测）。
+                    if (!enough()) {
+                        report(ZxingDecoder.decodeSoftened(bmp))
+                    }
                     if (!enough() && bmp.width > 2200) {
                         report(ZxingDecoder.decodeDownscaled(bmp, 1920))
                     }
