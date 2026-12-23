@@ -167,6 +167,7 @@ object BoxScanClassifier {
         }
         var pendingPoLine = false
         var pendingModelLine = false
+        var pendingSapLine = false
         for (i in ocrLines.indices) {
             val line = ocrLines[i].trim()
             if (line.isEmpty()) continue
@@ -188,11 +189,19 @@ object BoxScanClassifier {
                     line.any { it.isLetter() }) model = line
                 pendingModelLine = line.equals("MODEL", true) || line == "型号"
             }
-            if (SAP_NUM.matches(line)) material = preferMaterial(material, line)
-            else SAP_LABELED.find(line)?.groupValues?.get(1)?.let {
+            // 字段名与值分行（"SAP." 一行、值下一行，两列表格 OCR 常见拆法，
+            // 与 QTY/MODEL 同坑）：下一行裸数字就是印制 SAP，必须记进
+            // sapLabeled，否则双码判定不成立、印制 SAP 以裸行身份先占物料框，
+            // 贴纸条码后到也翻不过来（2026-12-23 CPJ3000 单测坐实；真机那次
+            // 物料对是 OCR 同行/条码先到的运气）。双码规则本身不变。
+            if (SAP_NUM.matches(line)) {
+                material = preferMaterial(material, line)
+                if (pendingSapLine) sapLabeled = preferMaterial(sapLabeled, line)
+            } else SAP_LABELED.find(line)?.groupValues?.get(1)?.let {
                 material = preferMaterial(material, it)
                 sapLabeled = preferMaterial(sapLabeled, it)
             }
+            pendingSapLine = Regex("(?i)^SAP\\.?$").matches(line)
             if (date.isEmpty()) {
                 // 逐个候选试：先出现的假日期（年份不合理等）不能挡住真日期；
                 // 只有年月（2026-12）补 01 当 1 号。
