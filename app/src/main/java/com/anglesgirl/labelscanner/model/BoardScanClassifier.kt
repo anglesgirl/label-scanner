@@ -233,6 +233,21 @@ object BoardScanClassifier {
             }
         }
 
+        // 已知 69 码集合（历史票箱 + 自证 + 本帧候选）：物料候选与 69 码
+        // 共享 ≥6 位连续数字 = 69 尾段/UPC 截断/OCR 碎片拼的假料号
+        // （2026-12-25 真机：69=6936358067058，2 台物料误填
+        // 950558067058，尾段 8067058 与 69 重合），不投票、不定字段。
+        val knownEans = buildSet {
+            state.votes.values.forEach { f -> f["ean69"]?.keys?.let { addAll(it) } }
+            addAll(intrinsicEan.values)
+            candidates.filter { it.first == "ean69" }.forEach { add(it.second) }
+        }
+        fun isEanFragment(material: String): Boolean =
+            knownEans.any { ean -> longestCommonDigitRun(material, ean) >= 6 }
+        val cleanCandidates = candidates.filterNot {
+            it.first == "material" && isEanFragment(it.second)
+        }
+
         // ---- 位置关联投票 ----
         // 同帧同台同字段同值只计一票（防同值多候选在一帧刷票）。
         val castThisFrame = mutableSetOf<Triple<String, String, String>>()
@@ -245,7 +260,7 @@ object BoardScanClassifier {
             boardDateUnits.getOrPut(d) { mutableSetOf() } += sn
         }
         if (anchors.isNotEmpty()) {
-            for ((field, value, pos) in candidates) {
+            for ((field, value, pos) in cleanCandidates) {
                 val ranked = anchors
                     .map { it to hypot((it.cx - pos.cx).toDouble(), (it.cy - pos.cy).toDouble()) }
                     .sortedBy { it.second }
@@ -279,7 +294,22 @@ object BoardScanClassifier {
             // 一票误读不封口（每帧重算）。
             fun decided(field: String, intrinsic: String?): Triple<String, Boolean, Boolean> {
                 if (!intrinsic.isNullOrBlank()) return Triple(intrinsic, false, false)
-                val box = votes[sn]?.get(field).orEmpty()
+                var box = votes[sn]?.get(field).orEmpty()
+                if (field == "material") {
+                    // 历史票里混进的 69 碎片假料（69 后到才认得出）剔除；
+                    // 标准料号（末尾 01）在场时非 01 的 12 位冒名码
+                    // （零售 UPC/OCR 碎片）不能定字段，与 LabelParser
+                    // 标准料覆盖冒名码同规则。剔完只剩冒名码且无标准
+                    // 候选时保留原行为（单码标签不留空），靠整板多数
+                    // 守卫在下面 demote。
+                    val clean = box.filterKeys { !isEanFragment(it) }
+                    box = if (clean.keys.any { it.endsWith("01") }) {
+                        clean.filterKeys { it.endsWith("01") }
+                    } else clean
+                    if (box.isEmpty() && votes[sn]?.get(field).orEmpty().isNotEmpty()) {
+                        return Triple("", true, false) // 只有假料候选：待确认不填错
+                    }
+                }
                 if (box.isEmpty()) return Triple("", false, false)
                 val sorted = box.entries.sortedByDescending { it.value }
                 val top = sorted.first()
@@ -306,6 +336,28 @@ object BoardScanClassifier {
                 dateSingleVote = dateSingle && date.isNotBlank())
         }.sortedBy { prevBySn[it.sn]?.let { _ -> state.units.indexOfFirst { u -> u.sn == it.sn } } ?: Int.MAX_VALUE }
 
+        // ---- 整板物料多数守卫 ----
+        // 同板已定物料里某种标准料占多数（≥3 台且过半）时，少数台定下
+        // 的非 01 料号多半是 69 碎片/UPC 冒名（真机 6 台 4 台真料
+        // 301107200901、2 台假料 950558067058），降回待确认不填错，
+        // 也不拿多数料顶（每台独立判定，混板真异料不能套）。少数台是
+        // 标准料（末尾 01）时是真混板，不动。
+        val decidedMats = units.filter { it.materialCode.isNotBlank() }
+        val majorityMat = decidedMats.groupingBy { it.materialCode }.eachCount()
+            .entries.maxByOrNull { it.value }
+        val unitsGuarded = if (majorityMat != null && majorityMat.value >= 3 &&
+            majorityMat.value * 2 > decidedMats.size &&
+            majorityMat.key.endsWith("01")
+        ) {
+            units.map { u ->
+                if (u.materialCode.isNotBlank() && u.materialCode != majorityMat.key &&
+                    !u.materialCode.endsWith("01") && intrinsicMat[u.sn] == null
+                ) {
+                    u.copy(materialCode = "", pendingFields = u.pendingFields + "material")
+                } else u
+            }
+        } else units
+
         // ---- 整板日期共识传播 ----
         // 日期只在印字里，密集板上就近关联常因等距被拒，逐台定不下；
         // 同物料组已有 ≥1 台日期定下且全一致（组内任一台定下异日期整组
@@ -323,15 +375,15 @@ object BoardScanClassifier {
         val poolOk = poolTop != null && poolTop.value >= 2 && poolTotal > 0 &&
             poolTop.value * 2 > poolTotal &&
             poolCounts.values.count { it == poolTop.value } == 1
-        val unitsFinal = if (!poolOk) units else {
-            val consensusByMaterial = units
+        val unitsFinal = if (!poolOk) unitsGuarded else {
+            val consensusByMaterial = unitsGuarded
                 .filter { it.materialCode.isNotBlank() && it.productionDate.isNotBlank() }
                 .groupBy { it.materialCode }
                 .filterValues { g ->
                     g.all { it.productionDate == poolTop!!.key }
                 }
                 .keys
-            if (consensusByMaterial.isEmpty()) units else units.map { u ->
+            if (consensusByMaterial.isEmpty()) unitsGuarded else unitsGuarded.map { u ->
                 val hasRivalEvidence = boardDateUnits.any { (d, sns) ->
                     d != poolTop!!.key && u.sn in sns
                 }
@@ -364,6 +416,22 @@ object BoardScanClassifier {
             boardDateUnits = boardDateUnits,
             lastProgressAt = if (progressed) nowMs else state.lastProgressAt,
         )
+    }
+
+    /** 两串最长公共连续子串长度（物料候选 vs 69 码碎片判定用）。 */
+    private fun longestCommonDigitRun(a: String, b: String): Int {
+        var best = 0
+        val dp = IntArray(b.length + 1)
+        for (i in 1..a.length) {
+            var prev = 0
+            for (j in 1..b.length) {
+                val tmp = dp[j]
+                dp[j] = if (a[i - 1] == b[j - 1]) prev + 1 else 0
+                if (dp[j] > best) best = dp[j]
+                prev = tmp
+            }
+        }
+        return best
     }
 
     /** 编辑距离（OCR SN 锚点模糊匹配用，长度差超限直接返回大值）。 */

@@ -255,6 +255,69 @@ class BoardScanClassifierTest {
         assertTrue(blank.dateFromBoard && blank.dateWeak)
     }
 
+    /** 69 碎片假料不填（2026-12-25 真机）：6 台同真料 301107200901、
+     *  69=6936358067058，2 台物料被 69 尾段拼的 950558067058 抢占。
+     *  假料与 69 共享尾段 8067058，不投票；真料照常定。 */
+    @Test
+    fun eanFragmentMaterialRejected() {
+        val sns = listOf("CV5SV01ULB", "CV5SV01UAQ", "CV5SV01UPP")
+        val frame = sns.flatMapIndexed { i, sn ->
+            listOf(
+                pv(sn, 150f + i * 350, 300f),
+                pv("301107200901", 150f + i * 350, 420f),
+                pv("6936358067058", 150f + i * 350, 500f),
+                pv("950558067058", 150f + i * 350, 580f),
+            )
+        }
+        var s = BoardScanState()
+        repeat(3) { s = BoardScanClassifier.accumulateFrame(s, frame, emptyList(), 1000, 1000, it * 400L) }
+        assertTrue(s.units.all { it.materialCode == "301107200901" })
+        assertTrue(s.units.all { it.ean69 == "6936358067058" })
+    }
+
+    /** 只有假料候选、69 后到：历史票里的碎片假料剔除，物料待确认不填错；
+     *  后来真料两票定下。 */
+    @Test
+    fun eanFragmentOnlyStaysPendingUntilRealMaterial() {
+        val sn = pv("CV5SV01UPP", 500f, 300f)
+        var s = BoardScanState()
+        repeat(2) {
+            s = BoardScanClassifier.accumulateFrame(
+                s, listOf(sn, pv("950558067058", 500f, 450f)), emptyList(), 1000, 1000, it * 400L
+            )
+        }
+        // 69 还没出现时冒名码按单码标签行为暂定；69 一到即认出碎片降待确认。
+        s = BoardScanClassifier.accumulateFrame(
+            s, listOf(sn, pv("6936358067058", 500f, 520f)), emptyList(), 1000, 1000, 1000L
+        )
+        assertEquals("", s.units[0].materialCode)
+        assertTrue("material" in s.units[0].pendingFields)
+        repeat(2) {
+            s = BoardScanClassifier.accumulateFrame(
+                s, listOf(sn, pv("301107200901", 500f, 450f)), emptyList(), 1000, 1000, 2000L + it * 400
+            )
+        }
+        assertEquals("301107200901", s.units[0].materialCode)
+    }
+
+    /** 整板多数守卫：4 台真料 + 2 台非 01 冒名料（与 69 无重合也降待确认）；
+     *  少数台是标准异料（真混板）不动。 */
+    @Test
+    fun majorityGuardDemotesMinorityImpostorOnly() {
+        val sns = listOf("CV5SV01ULB", "CV5SV01UAQ", "CV5SV01UPP", "CV5SV01RFU", "CV5SV01MD9", "CV5SV01UL0")
+        val mats = listOf("301107200901", "301107200901", "950558067058", "301107200901", "301107200901", "201051004101")
+        val frame = sns.flatMapIndexed { i, sn ->
+            listOf(pv(sn, 100f + i * 160, 300f), pv(mats[i], 100f + i * 160, 420f))
+        }
+        var s = BoardScanState()
+        repeat(2) { s = BoardScanClassifier.accumulateFrame(s, frame, emptyList(), 1000, 1000, it * 400L) }
+        val impostor = s.units.first { it.sn == "CV5SV01UPP" }
+        assertEquals("", impostor.materialCode)
+        assertTrue("material" in impostor.pendingFields)
+        assertEquals("201051004101", s.units.first { it.sn == "CV5SV01UL0" }.materialCode)
+        assertEquals(4, s.units.count { it.materialCode == "301107200901" })
+    }
+
     /** 一票误读可覆盖（vc66）：一票错日期后实测对日期一票打平退待确认、
      *  再一票反超定强证据，不封口。 */
     @Test
