@@ -375,11 +375,14 @@ object LabelParser {
                     .filter { it.length >= 6 && !it.equals("Serial", true) && !it.equals("Number", true) }
                     .lastOrNull()
                 // ⚠️ 69 码（EAN13）是商品码不是序列号：S/N 行扫到 69 开头 13 位纯数字 → 不能进 SN。
-                // 标签明示 SN 可顶掉先到的裸 MAC（12 位十六进制）/含 SN 全串的内部码。
+                // 条码 SN 优先，OCR 只补缺、绝不覆盖条码值（2026-12-27 真机：
+                // 条码 CG3Q001227 被 OCR 残缺读数 CG3Q00 顶掉——旧 contains 分支
+                // 把"OCR 读数是条码 SN 的前缀"误当内部码含 SN 全串）。
+                // 唯一例外：先到的是裸 MAC（12 位十六进制）时标签明示 SN 可顶掉；
+                // 内部码含 SN 全串的情形由前缀上下文挡在条码通道外，OCR 补缺即可。
                 if (token != null && !EAN13.matcher(token).matches() &&
                     (result.serialNumber.isEmpty() ||
-                        Regex("^[0-9A-F]{12}$").matches(result.serialNumber) ||
-                        result.serialNumber.contains(token, ignoreCase = true))
+                        Regex("^[0-9A-F]{12}$").matches(result.serialNumber))
                 ) {
                     result.serialNumber = token
                 }
