@@ -120,6 +120,18 @@
                 android:textStyle="bold" />
 
             <Button
+                android:id="@+id/btnReconcile"
+                android:layout_width="match_parent"
+                android:layout_height="62dp"
+                android:layout_marginTop="8dp"
+                android:backgroundTint="@color/ls_ok"
+                android:text="✅ 对单匹配\n退货/退料单变对单表 · 逐台扫对单 · 齐了确认签名"
+                android:textAllCaps="false"
+                android:textColor="#FFFFFF"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <Button
                 android:id="@+id/btnImportWms"
                 android:layout_width="match_parent"
                 android:layout_height="62dp"

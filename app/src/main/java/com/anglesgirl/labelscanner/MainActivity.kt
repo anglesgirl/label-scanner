@@ -241,6 +241,9 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnSlipManage).setOnClickListener {
             startActivity(Intent(this, SlipManageActivity::class.java))
         }
+        findViewById<Button>(R.id.btnReconcile).setOnClickListener {
+            startActivity(Intent(this, ReconcileActivity::class.java))
+        }
         findViewById<Button>(R.id.btnImportWms).setOnClickListener {
             startActivity(Intent(this, ImportWmsActivity::class.java))
         }

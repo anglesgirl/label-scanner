@@ -47,6 +47,7 @@ class LocalDatabase private constructor(context: Context) :
         createCountTables(db)
         createSlipTable(db)
         createSlipFilesTable(db)
+        createReconcileTables(db)
     }
 
     /** 单据表：送货单/退货单照片 + 编号；导出 Excel 时按单号归集托盘。 */
@@ -75,6 +76,47 @@ class LocalDatabase private constructor(context: Context) :
             )"""
         )
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_slip_files_slip ON slip_files(slip_no)")
+    }
+
+    /**
+     * 对单匹配表（vc71）：会话（单）+ 应收行 + 已扫台。
+     * 中途退出/杀进程后靠这三张表恢复未完成会话；确认前不写入库记录。
+     */
+    private fun createReconcileTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS reconcile_sessions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL DEFAULT '',
+                tray_code TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'open',
+                created_at INTEGER NOT NULL DEFAULT 0,
+                confirmed_at INTEGER NOT NULL DEFAULT 0
+            )"""
+        )
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS reconcile_lines (
+                session_id INTEGER NOT NULL,
+                idx INTEGER NOT NULL,
+                material_code TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                expected INTEGER NOT NULL DEFAULT 0,
+                location TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (session_id, idx)
+            )"""
+        )
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS reconcile_units (
+                session_id INTEGER NOT NULL,
+                serial_number TEXT NOT NULL,
+                material_code TEXT NOT NULL,
+                line_idx INTEGER NOT NULL,
+                production_date TEXT NOT NULL DEFAULT '',
+                ean69 TEXT NOT NULL DEFAULT '',
+                model TEXT NOT NULL DEFAULT '',
+                scanned_at INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (session_id, serial_number)
+            )"""
+        )
     }
 
     /** v3 台账本地镜像：库存按（物料、库位、托盘）定位，流水按 client_id 去重。 */
@@ -183,6 +225,7 @@ class LocalDatabase private constructor(context: Context) :
         createAppMetadataTable(db)
         createSlipTable(db)
         createSlipFilesTable(db)
+        createReconcileTables(db)
         if (!hasColumn(db, "slips", "quantity")) {
             db.execSQL("ALTER TABLE slips ADD COLUMN quantity INTEGER NOT NULL DEFAULT 0")
         }
