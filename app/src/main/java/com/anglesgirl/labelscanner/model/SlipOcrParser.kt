@@ -254,19 +254,31 @@ object SlipOcrParser {
             val hit = hits[i]
             val segEnd = if (i + 1 < hits.size) hits[i + 1].start else full.length
             val seg = full.substring(hit.end, segEnd)
-            // 数量：该段里 PCS 前最后一个整数。
+            // 数量两种列序都认：
+            // ① 免费入库单「267 PCS 6013 3511」数量紧贴 PCS 前，PCS 后是工厂/仓位；
+            // ② 退料单「PCS 2 (手写入库数) 2122」单位在前、需求数量紧跟 PCS 后，
+            //    再后面是手写数和仓位。PCS 后第一个数是 1–3 位才当需求数量，
+            //    是 4 位就是工厂码走①。描述里的数字（2023/V1/220）不紧贴 PCS，
+            //    不能当数量——旧逻辑取 PCS 前最后一个整数会把 V1 的 1 当数量。
             var qty: Int? = null
             val pcsIdx = seg.indexOf("PCS", ignoreCase = true)
             if (pcsIdx >= 0) {
-                val before = seg.substring(0, pcsIdx)
-                val nums = Regex("\\d+").findAll(before).mapNotNull { it.value.toIntOrNull() }.toList()
-                qty = nums.lastOrNull()?.takeIf { it in 1..999999 }
-                // PCS 后两个 4 位数：工厂、仓位。
-                val after = seg.substring(pcsIdx + 3)
+                // PCS 后数量/仓位只看同行，段里下一行描述数字不是仓位
+                val after = seg.substring(pcsIdx + 3).substringBefore('\n')
                 val afterNums = Regex("\\d+").findAll(after).map { it.value }.toList()
-                if (afterNums.size >= 2) {
-                    if (afterNums[0].length == 4) factories.add(afterNums[0])
-                    if (afterNums[1].length == 4) locations.add(afterNums[1])
+                val firstAfter = afterNums.firstOrNull()
+                if (firstAfter != null && firstAfter.length in 1..3) {
+                    qty = firstAfter.toIntOrNull()?.takeIf { it >= 1 }
+                    // 仓位：数量之后第一个 4 位数（手写数是 1–3 位，跳过）。
+                    afterNums.drop(1).firstOrNull { it.length == 4 }?.let { locations.add(it) }
+                } else {
+                    val before = seg.substring(0, pcsIdx)
+                    qty = Regex("(\\d{1,7})\\s*$").find(before)?.groupValues?.get(1)
+                        ?.toIntOrNull()?.takeIf { it in 1..999999 }
+                    if (afterNums.size >= 2) {
+                        if (afterNums[0].length == 4) factories.add(afterNums[0])
+                        if (afterNums[1].length == 4) locations.add(afterNums[1])
+                    }
                 }
             }
             rows.add(TableRow(hit.code, qty))

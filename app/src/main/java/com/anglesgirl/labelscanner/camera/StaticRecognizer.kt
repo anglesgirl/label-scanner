@@ -420,6 +420,38 @@ object StaticRecognizer {
     }
 
     /**
+     * 按行坐标重组表格文本：ML Kit 原文常按列块输出（物料一列、PCS/数量
+     * 一列），物料与数量不在同一行，解析器对不上（退料单 25 行数量全空）。
+     * 用每行 boundingBox 按中心 y 分行、行内按 x 排序，拼回行式文本。
+     * 无坐标时回落原文。
+     */
+    internal fun reconstructTableRows(t: com.google.mlkit.vision.text.Text): String {
+        data class Cell(val text: String, val left: Int, val cy: Int, val h: Int)
+        val cells = t.textBlocks.flatMap { it.lines }.mapNotNull { line ->
+            val box = line.boundingBox ?: return@mapNotNull null
+            val txt = line.text.trim()
+            if (txt.isEmpty()) null
+            else Cell(txt, box.left, (box.top + box.bottom) / 2, maxOf(box.bottom - box.top, 1))
+        }
+        if (cells.isEmpty()) return t.text?.trim().orEmpty()
+        val rows = mutableListOf<MutableList<Cell>>()
+        for (cell in cells.sortedBy { it.cy }) {
+            val row = rows.lastOrNull()
+            val rowCy = row?.map { it.cy }?.average()
+            if (row != null && rowCy != null &&
+                kotlin.math.abs(cell.cy - rowCy) <= cell.h * 0.6
+            ) {
+                row += cell
+            } else {
+                rows += mutableListOf(cell)
+            }
+        }
+        return rows.joinToString("\n") { row ->
+            row.sortedBy { it.left }.joinToString(" ") { it.text }
+        }
+    }
+
+    /**
      * 单据 OCR 专用：只跑 ML Kit 文字识别，返回全文（按行拼，\n 分隔）。
      * 单据（进仓单）没有条码要解，不走 zxing，省时间；调用方在后台线程等
      * 回调，onResult/onError 都在 recognitionPool 线程上跑，UI 操作自行切主线程。
@@ -439,7 +471,7 @@ object StaticRecognizer {
             val latch = java.util.concurrent.CountDownLatch(1)
             getRecognizer().process(input)
                 .addOnSuccessListener { t ->
-                    t.text?.trim()?.takeIf { it.isNotEmpty() }?.let { ocrText = it }
+                    ocrText = reconstructTableRows(t)
                 }
                 .addOnFailureListener { e -> Log.w(TAG, "[SLIP_OCR] failed", e) }
                 .addOnCompleteListener { latch.countDown() }

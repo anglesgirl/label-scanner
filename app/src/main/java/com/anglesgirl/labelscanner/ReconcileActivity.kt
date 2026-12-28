@@ -140,6 +140,22 @@ class ReconcileActivity : AppCompatActivity() {
         }
     }
 
+    /** 动态多帧扫单返回：共识行直接填预览。 */
+    private val docLiveScan = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode != RESULT_OK || screen != Screen.CREATE) return@registerForActivityResult
+        val rows = result.data?.getStringArrayListExtra(DocLiveScanActivity.EXTRA_LINES).orEmpty()
+        val frameCount = result.data?.getIntExtra(DocLiveScanActivity.EXTRA_FRAMES, 0) ?: 0
+        if (rows.isEmpty()) return@registerForActivityResult
+        val lines = rows.mapNotNull { row ->
+            val f = row.split("\t")
+            if (f.size < 4) null
+            else ReconcileMatcher.Line(f[0], f[1], f[2].toIntOrNull() ?: 0, f[3])
+        }
+        handleConsensusLines(lines, frameCount)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -306,6 +322,9 @@ class ReconcileActivity : AppCompatActivity() {
             actionBtn("选 PDF") { pickPdf.launch(arrayOf("application/pdf")) },
         ))
         root.addView(btnRow(
+            actionBtn("🎥 动态多帧扫单") {
+                docLiveScan.launch(Intent(this, DocLiveScanActivity::class.java))
+            },
             actionBtn("粘贴文本") { showPasteDialog() },
             actionBtn("手动加一行") { addDraftRow("", 0, "", "") },
         ))
@@ -357,11 +376,28 @@ class ReconcileActivity : AppCompatActivity() {
             return
         }
         setRecognizingSlip(true)
-        SlipOcrRunner.runText(tmp) { text ->
+        // 拍照/选图也走多帧共识：同图三变体 OCR，数量重复一致才定。
+        SlipOcrRunner.runConsensus(tmp) { lines, frameCount ->
             setRecognizingSlip(false)
-            if (isFinishing || isDestroyed || screen != Screen.CREATE) return@runText
-            handleSlipText(text)
+            if (isFinishing || isDestroyed || screen != Screen.CREATE) return@runConsensus
+            handleConsensusLines(lines, frameCount)
         }
+    }
+
+    /** 多帧共识行填预览；数量没定下的行留空手填。 */
+    private fun handleConsensusLines(lines: List<ReconcileMatcher.Line>, frameCount: Int) {
+        if (lines.isEmpty()) {
+            draftStatus?.text = "没读到物料行，请重拍清楚一点，或动态多帧扫单/粘贴文本/手动加行"
+            return
+        }
+        draftRows.clear()
+        draftContainer?.removeAllViews()
+        for (line in lines) addDraftRow(line.materialCode, line.expected, line.description, line.location)
+        val missingQty = lines.count { it.expected <= 0 }
+        draftStatus?.text = "多帧共识 $frameCount 帧读到 ${lines.size} 行" +
+            (if (missingQty > 0) "，其中 $missingQty 行数量未多帧一致，请手填" else "，数量全部多帧一致") +
+            "，核对每行物料/数量后生成对单表"
+        updateDraftTotals()
     }
 
     /** 单据 OCR/粘贴原文 → 对单表行填进预览（替换现有草稿行）。 */

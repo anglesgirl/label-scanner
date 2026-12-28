@@ -59,6 +59,59 @@ object SlipOcrRunner {
         }.start()
     }
 
+    /**
+     * 同图多变体共识：原图/灰度/缩小三路 OCR 当三帧，数量重复一致才定
+     * （[com.anglesgirl.labelscanner.model.ReconcileMatcher.parseFrames]）。
+     * 回调 (共识行, 帧数)，主线程。
+     */
+    fun runConsensus(
+        photo: File,
+        onDone: (List<com.anglesgirl.labelscanner.model.ReconcileMatcher.Line>, Int) -> Unit,
+    ) {
+        Thread {
+            val bmp = decode(photo)
+            if (bmp == null) {
+                post { onDone(emptyList(), 0) }
+                return@Thread
+            }
+            val variants = listOf(
+                bmp,
+                gray(bmp),
+                Bitmap.createScaledBitmap(
+                    bmp, maxOf(1, bmp.width * 3 / 4), maxOf(1, bmp.height * 3 / 4), true,
+                ),
+            )
+            val texts = mutableListOf<String>()
+            for (v in variants) {
+                val latch = java.util.concurrent.CountDownLatch(1)
+                var text = ""
+                StaticRecognizer.recognizeText(
+                    v,
+                    onResult = { text = it; latch.countDown() },
+                    onError = { latch.countDown() },
+                )
+                latch.await(30, java.util.concurrent.TimeUnit.SECONDS)
+                if (text.isNotBlank()) texts += text
+            }
+            val lines = runCatching {
+                com.anglesgirl.labelscanner.model.ReconcileMatcher.parseFrames(texts)
+            }.getOrDefault(emptyList())
+            post { onDone(lines, texts.size) }
+        }.start()
+    }
+
+    private fun gray(src: Bitmap): Bitmap {
+        val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(out)
+        val paint = android.graphics.Paint().apply {
+            colorFilter = android.graphics.ColorMatrixColorFilter(
+                android.graphics.ColorMatrix().apply { setSaturation(0f) },
+            )
+        }
+        canvas.drawBitmap(src, 0f, 0f, paint)
+        return out
+    }
+
     private fun post(block: () -> Unit) = mainHandler.post(block)
 
     /** 解码：长边 ≤ 2048 采样防 OOM，再按 EXIF 转正。 */

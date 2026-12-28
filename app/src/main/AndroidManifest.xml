@@ -149,6 +149,11 @@
             android:windowSoftInputMode="adjustResize" />
 
         <activity
+            android:name=".DocLiveScanActivity"
+            android:exported="false"
+            android:screenOrientation="portrait" />
+
+        <activity
             android:name=".ImportWmsActivity"
             android:exported="false"
             android:screenOrientation="portrait"

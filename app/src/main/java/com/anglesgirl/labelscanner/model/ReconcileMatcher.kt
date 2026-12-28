@@ -172,6 +172,67 @@ class ReconcileMatcher(
             }
         }
 
+        /**
+         * 多帧共识（动态扫单/同图多变体）：无条码单据单帧 OCR 不可信，
+         * 重复一致才算正确。
+         * - 行集合：物料在 ≥2 帧出现才收（单帧才有可能是误读的假行）；
+         *   只有 1 帧时原样返回（粘贴/PDF 单次解析不走这里）。
+         * - 数量：同一数量在 ≥2 帧一致且严格多于其它读数才定；
+         *   打平/只读到一次 → 0 留空手填，绝不猜。
+         * - 描述/仓位取出现最多的非空值；行序按首次出现。
+         * 同物料多行时按帧内出现序对位（第 k 次出现对第 k 行）。
+         */
+        fun consensus(frames: List<List<Line>>): List<Line> {
+            val usable = frames.filter { it.isNotEmpty() }
+            if (usable.size <= 1) return usable.firstOrNull().orEmpty()
+            // key = 物料 + 帧内第几次出现
+            val order = mutableListOf<Pair<String, Int>>()
+            val seenInFrames = mutableMapOf<Pair<String, Int>, Int>()
+            val qtyVotes = mutableMapOf<Pair<String, Int>, MutableMap<Int, Int>>()
+            val descVotes = mutableMapOf<Pair<String, Int>, MutableMap<String, Int>>()
+            val locVotes = mutableMapOf<Pair<String, Int>, MutableMap<String, Int>>()
+            for (frame in usable) {
+                val nth = mutableMapOf<String, Int>()
+                for (line in frame) {
+                    val mat = line.normalizedMaterial
+                    val k = nth.getOrDefault(mat, 0)
+                    nth[mat] = k + 1
+                    val key = mat to k
+                    if (key !in seenInFrames) order += key
+                    seenInFrames[key] = (seenInFrames[key] ?: 0) + 1
+                    if (line.expected > 0) {
+                        val v = qtyVotes.getOrPut(key) { mutableMapOf() }
+                        v[line.expected] = (v[line.expected] ?: 0) + 1
+                    }
+                    if (line.description.isNotBlank()) {
+                        val v = descVotes.getOrPut(key) { mutableMapOf() }
+                        v[line.description] = (v[line.description] ?: 0) + 1
+                    }
+                    if (line.location.isNotBlank()) {
+                        val v = locVotes.getOrPut(key) { mutableMapOf() }
+                        v[line.location] = (v[line.location] ?: 0) + 1
+                    }
+                }
+            }
+            return order.filter { (seenInFrames[it] ?: 0) >= 2 }.map { key ->
+                val votes = qtyVotes[key].orEmpty()
+                val top = votes.maxByOrNull { it.value }
+                val qty = if (top != null && top.value >= 2 &&
+                    votes.values.count { it == top.value } == 1
+                ) top.key else 0
+                Line(
+                    materialCode = key.first,
+                    description = descVotes[key]?.maxByOrNull { it.value }?.key.orEmpty(),
+                    expected = qty,
+                    location = locVotes[key]?.maxByOrNull { it.value }?.key.orEmpty(),
+                )
+            }
+        }
+
+        /** 多帧 OCR 原文 → 共识对单表。 */
+        fun parseFrames(texts: List<String>): List<Line> =
+            consensus(texts.map { parseText(it) })
+
         private val MATERIAL_RE = Regex("(?<![0-9A-Za-z])[0-9]{10,12}(?![0-9A-Za-z])")
 
         private fun parseTextLine(raw: String): Line? {
@@ -187,22 +248,30 @@ class ReconcileMatcher(
 
             val pcsIdx = rest.indexOf("PCS", ignoreCase = true)
             if (pcsIdx >= 0) {
-                val before = rest.substring(0, pcsIdx)
-                val nums = Regex("\\d+").findAll(before).toList()
-                val last = nums.lastOrNull()
-                if (last != null) {
-                    qty = last.value.toIntOrNull()?.takeIf { it in 1..999999 }
-                    descriptionEnd = last.range.first
-                } else {
-                    descriptionEnd = pcsIdx
-                }
-                // PCS 后两个 4 位数 = 工厂、仓位（免费入库单列序）；只有一个 4 位数当仓位。
+                descriptionEnd = pcsIdx
                 val afterNums = Regex("\\d+").findAll(rest.substring(pcsIdx + 3))
-                    .map { it.value }.filter { it.length == 4 }.toList()
-                location = when {
-                    afterNums.size >= 2 -> afterNums[1]
-                    afterNums.size == 1 -> afterNums[0]
-                    else -> ""
+                    .map { it.value }.toList()
+                val firstAfter = afterNums.firstOrNull()
+                if (firstAfter != null && firstAfter.length in 1..3) {
+                    // 退料单列序：单位 PCS 在前，需求数量紧跟其后，
+                    // 再后面手写入库数（忽略）、仓位 4 位数。
+                    qty = firstAfter.toIntOrNull()?.takeIf { it >= 1 }
+                    location = afterNums.drop(1).firstOrNull { it.length == 4 }.orEmpty()
+                } else {
+                    // 免费入库单列序：数量紧贴 PCS 前（描述里的 2023/V1 不紧贴，
+                    // 不当数量），PCS 后两个 4 位数 = 工厂、仓位。
+                    val before = rest.substring(0, pcsIdx)
+                    val adj = Regex("(\\d{1,7})\\s*$").find(before)
+                    if (adj != null) {
+                        qty = adj.groupValues[1].toIntOrNull()?.takeIf { it in 1..999999 }
+                        descriptionEnd = adj.range.first
+                    }
+                    val codes = afterNums.filter { it.length == 4 }
+                    location = when {
+                        codes.size >= 2 -> codes[1]
+                        codes.size == 1 -> codes[0]
+                        else -> ""
+                    }
                 }
             }
             if (qty == null) {
@@ -221,8 +290,9 @@ class ReconcileMatcher(
                     descriptionEnd = minOf(descriptionEnd, unitQty.range.first)
                 }
             }
-            if (qty == null) {
-                // 行尾整数（逗号/制表/空格分隔的粘贴文本：物料,描述,数量）
+            if (qty == null && !rest.contains("小计") && !rest.contains("合计")) {
+                // 行尾整数（逗号/制表/空格分隔的粘贴文本：物料,描述,数量）。
+                // 小计/合计的总数不是本行数量，绝不挂到最后一行。
                 val tail = Regex("(\\d{1,6})\\s*$").find(rest)
                 if (tail != null && rest.substring(0, tail.range.first).isNotBlank()) {
                     qty = tail.value.trim().toIntOrNull()

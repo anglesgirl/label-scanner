@@ -157,6 +157,51 @@ class ReconcileMatcherTest {
     }
 
     @Test
+    fun parseReturnSlipUnitBeforeQty() {
+        // 退料单列序：单位 PCS 在前、需求数量在 PCS 后、手写入库数、仓位。
+        // 描述里的 220/2700/V1 不是数量；小计 38 不是最后一行数量。
+        val text = """
+            SAP费用性退料申请单
+            1 301061006301 B1-P2509NW-国内-I-220-黑-22-2700-CD-V1-锁死 PCS 2 2 2122
+            2 301061025101 B1-P2506W-国内-I-220-深灰-22-2700-新-V1-开放 PCS 6 6 2122
+            25 301183000201 F3-CM2100ADN-国内-I-220-灰白-20-V3-锁死 PCS 2 2 2122
+            小计 38
+        """.trimIndent()
+        val lines = ReconcileMatcher.parseText(text)
+        assertEquals(3, lines.size)
+        assertEquals(2, lines[0].expected)
+        assertEquals(6, lines[1].expected)
+        assertEquals(2, lines[2].expected)
+        assertEquals("2122", lines[0].location)
+    }
+
+    @Test
+    fun consensusQtyNeedsRepeatAgreement() {
+        fun frame(q1: Int, q2: Int) = listOf(
+            ReconcileMatcher.Line("301061006301", expected = q1),
+            ReconcileMatcher.Line("301061025101", expected = q2),
+        )
+        // 数量两帧一致才定；打平留 0
+        val lines = ReconcileMatcher.consensus(
+            listOf(frame(2, 6), frame(2, 1), frame(3, 6)),
+        )
+        assertEquals(2, lines.size)
+        assertEquals(2, lines[0].expected) // 2,2,3 → 2
+        assertEquals(6, lines[1].expected) // 6,1,6 → 6
+        val tie = ReconcileMatcher.consensus(listOf(frame(2, 6), frame(3, 6)))
+        assertEquals(0, tie[0].expected) // 2 vs 3 打平不猜
+        assertEquals(6, tie[1].expected)
+        // 只在一帧出现的行不收（可能是误读假行）
+        val withGhost = ReconcileMatcher.consensus(
+            listOf(
+                frame(2, 6) + ReconcileMatcher.Line("301999999901", expected = 1),
+                frame(2, 6),
+            ),
+        )
+        assertEquals(2, withGhost.size)
+    }
+
+    @Test
     fun parseFragmentedOcrFallsBackToTableParser() {
         // 物料与数量被 OCR 切到不同行：逐行解析读不到数量时回落切段解析
         val text = "203200048601 粉盒组件\n267 PCS 6013 3511 2026/11/23\n" +
