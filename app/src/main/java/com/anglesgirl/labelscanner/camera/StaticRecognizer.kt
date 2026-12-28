@@ -426,29 +426,31 @@ object StaticRecognizer {
      * 无坐标时回落原文。
      */
     internal fun reconstructTableRows(t: com.google.mlkit.vision.text.Text): String {
-        data class Cell(val text: String, val left: Int, val cy: Int, val h: Int)
-        val cells = t.textBlocks.flatMap { it.lines }.mapNotNull { line ->
-            val box = line.boundingBox ?: return@mapNotNull null
-            val txt = line.text.trim()
-            if (txt.isEmpty()) null
-            else Cell(txt, box.left, (box.top + box.bottom) / 2, maxOf(box.bottom - box.top, 1))
-        }
-        if (cells.isEmpty()) return t.text?.trim().orEmpty()
-        val rows = mutableListOf<MutableList<Cell>>()
-        for (cell in cells.sortedBy { it.cy }) {
-            val row = rows.lastOrNull()
-            val rowCy = row?.map { it.cy }?.average()
-            if (row != null && rowCy != null &&
-                kotlin.math.abs(cell.cy - rowCy) <= cell.h * 0.6
-            ) {
-                row += cell
+        // 词级格子（element）：数量/仓位常是独立小词，行级框会把相邻行粘一起。
+        // 物料锚点分配见 DocRowReconstruct（vc73 修描述串行/数量空/仓位错位）。
+        val cells = mutableListOf<com.anglesgirl.labelscanner.model.DocRowReconstruct.Cell>()
+        for (block in t.textBlocks) for (line in block.lines) {
+            val elements = line.elements.filter { it.text.isNotBlank() && it.boundingBox != null }
+            if (elements.isNotEmpty()) {
+                for (el in elements) {
+                    val box = el.boundingBox!!
+                    cells += com.anglesgirl.labelscanner.model.DocRowReconstruct.Cell(
+                        el.text.trim(), box.left, box.top, box.right, box.bottom,
+                    )
+                }
             } else {
-                rows += mutableListOf(cell)
+                val box = line.boundingBox ?: continue
+                val txt = line.text.trim()
+                if (txt.isNotEmpty()) {
+                    cells += com.anglesgirl.labelscanner.model.DocRowReconstruct.Cell(
+                        txt, box.left, box.top, box.right, box.bottom,
+                    )
+                }
             }
         }
-        return rows.joinToString("\n") { row ->
-            row.sortedBy { it.left }.joinToString(" ") { it.text }
-        }
+        if (cells.isEmpty()) return t.text?.trim().orEmpty()
+        return com.anglesgirl.labelscanner.model.DocRowReconstruct.reconstruct(cells)
+            .ifEmpty { t.text?.trim().orEmpty() }
     }
 
     /**

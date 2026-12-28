@@ -155,19 +155,38 @@ class ReconcileMatcher(
          */
         fun parseText(text: String): List<Line> {
             val byLine = text.split('\n').mapNotNull { parseTextLine(it) }
-            if (byLine.any { it.expected > 0 }) return byLine
-            // 逐行一行数量都没读到（OCR 把物料与数量切到不同行）：
-            // 回落按物料切段的表格解析，描述按物料从逐行结果里借。
+            // 逐行与按物料切段两种解析合并补空（vc73）：旧版逐行只要有一行
+            // 读到数量就整表用逐行结果，其余行数量空/仓位错位也不补——
+            // 照片导入退料单 25 行大半数量空就是这么来的。
             val table = SlipOcrParser.parseInboundTable(text)
-            if (table.rows.none { (it.quantity ?: 0) > 0 }) return byLine
-            val descByMaterial = byLine.associate { it.normalizedMaterial to it.description }
-            return table.rows.map { row ->
-                val material = SlipOcrParser.normalizeMaterial(row.materialCode)
-                Line(
-                    materialCode = material,
-                    description = descByMaterial[material].orEmpty(),
-                    expected = row.quantity ?: 0,
-                    location = table.location,
+            if (table.rows.isEmpty()) return byLine
+            if (byLine.isEmpty()) {
+                return table.rows.map { row ->
+                    Line(
+                        materialCode = SlipOcrParser.normalizeMaterial(row.materialCode),
+                        expected = row.quantity ?: 0,
+                        location = table.location,
+                    )
+                }
+            }
+            // 切段结果按物料+出现序对位，只补逐行缺的数量/仓位，不覆盖已有值
+            val segByKey = mutableMapOf<Pair<String, Int>, SlipOcrParser.TableRow>()
+            val nth = mutableMapOf<String, Int>()
+            for (row in table.rows) {
+                val mat = SlipOcrParser.normalizeMaterial(row.materialCode)
+                val k = nth.getOrDefault(mat, 0)
+                nth[mat] = k + 1
+                segByKey[mat to k] = row
+            }
+            val nthLine = mutableMapOf<String, Int>()
+            return byLine.map { line ->
+                val mat = line.normalizedMaterial
+                val k = nthLine.getOrDefault(mat, 0)
+                nthLine[mat] = k + 1
+                val seg = segByKey[mat to k]
+                line.copy(
+                    expected = if (line.expected > 0) line.expected else seg?.quantity ?: 0,
+                    location = line.location.ifEmpty { table.location },
                 )
             }
         }
@@ -295,14 +314,34 @@ class ReconcileMatcher(
                 // 小计/合计的总数不是本行数量，绝不挂到最后一行。
                 val tail = Regex("(\\d{1,6})\\s*$").find(rest)
                 if (tail != null && rest.substring(0, tail.range.first).isNotBlank()) {
-                    qty = tail.value.trim().toIntOrNull()
-                    descriptionEnd = minOf(descriptionEnd, tail.range.first)
+                    val tailNum = tail.groupValues[1]
+                    if (tailNum.length == 4 && location.isEmpty()) {
+                        // 行尾 4 位数是仓位不是数量（"物料 2 2122" PCS 丢了时）：
+                        // 它前面的纯整数才是数量。旧版把 2122 当数量，
+                        // 共识里与其它帧的 2 打架，数量被清成空、2 串进描述。
+                        location = tailNum
+                        val beforeTail = rest.substring(0, tail.range.first)
+                        val prev = Regex("(\\d{1,3})\\s*$").find(beforeTail)
+                        if (prev != null) {
+                            qty = prev.groupValues[1].toIntOrNull()?.takeIf { it >= 1 }
+                            descriptionEnd = minOf(descriptionEnd, prev.range.first)
+                        } else {
+                            descriptionEnd = minOf(descriptionEnd, tail.range.first)
+                        }
+                    } else {
+                        qty = tailNum.toIntOrNull()
+                        descriptionEnd = minOf(descriptionEnd, tail.range.first)
+                    }
                 }
             }
 
-            val description = rest.substring(0, descriptionEnd.coerceIn(0, rest.length))
+            var description = rest.substring(0, descriptionEnd.coerceIn(0, rest.length))
                 .trim(' ', '\t', ',', '，', ';', '；', '|', ':', '：', '-')
                 .replace(Regex("\\s+"), " ")
+            // 纯数字描述是数量/仓位串进了描述列（如 "2"、"2122"），不是描述，置空
+            if (description.isNotEmpty() && description.all { it.isDigit() || it == ' ' }) {
+                description = ""
+            }
             return Line(material, description, qty ?: 0, location)
         }
     }
